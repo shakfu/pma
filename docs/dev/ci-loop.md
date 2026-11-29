@@ -19,7 +19,7 @@ A second round is needed about 1 time in 16. The loop takes the waiting out of t
 - `gh` on `PATH`, origin on GitHub.
 - A workflow file's top-level `on:` names `pull_request`, read from its text. Otherwise the dispatch prints `no CI loop: <why>` and the run goes ahead as before.
 - The repository's default `GITHUB_TOKEN` permission is `read` (`gh api repos/<slug>/actions/permissions/workflow`). Otherwise the loop is refused, with the setting to change. See "Secrets".
-- No workflow a round can start names a secret (bar `GITHUB_TOKEN`), `secrets: inherit` or a `write` permission. A round starts workflows on `push`, `create`, `pull_request` and `workflow_run`; branch filters are not read. Quotes are dropped and `secrets[...]` and `toJSON(secrets)` count. The repository default does not cap a workflow's own `permissions:`. This is a text match, not a YAML parse.
+- No workflow a round can start names a secret (bar `GITHUB_TOKEN`), `secrets: inherit` or a `write` permission. A round starts workflows on `push`, `create`, `pull_request`, `pull_request_target` and `workflow_run`. A `push` filtered to tags, or to branches no `pma/<slug>` matches, does not count. Nor does a job whose `if:` has a top-level `&&` term false for a round: a tag ref, `github.ref_type == 'tag'`, an event a round does not start, or a bare `inputs.<name>`. A top-level `||` counts as reachable. Quotes are dropped and `secrets[...]` and `toJSON(secrets)` count. The repository default does not cap a workflow's own `permissions:`. This is a text match, not a YAML parse.
 
 ## A round
 

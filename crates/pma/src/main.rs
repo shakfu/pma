@@ -3016,8 +3016,17 @@ pub fn run_dispatch(
         pick.interactive = flags.interactive;
         pick.workspace = workspace;
     }
-    let looping = ci_loop_picks(&p.cfg, flags, &mut picks);
-    let finished = run_picks(&store, &home, &p.cfg, over, &picks, wanted, retry)?;
+    let (looping, refused) = ci_loop_picks(&p.cfg, flags, &mut picks);
+    let mut finished = run_picks(&store, &home, &p.cfg, over, &picks, wanted, retry)?;
+    // On the run as well, so `pma review` says why it waits there: a job's
+    // output reaches no front end.
+    for run in &mut finished {
+        let why = refused.iter().find(|(p, _)| *p == run.project);
+        if let Some((_, why)) = why.filter(|_| run.task_key == "ci" && run.error.is_none()) {
+            run.error = Some(format!("no CI loop: {why}"));
+            store.update_run(run)?;
+        }
+    }
     let (looped, finished): (Vec<store::Run>, Vec<store::Run>) = finished
         .into_iter()
         .partition(|r| r.task_key == "ci" && looping.contains(&r.project));
@@ -3032,28 +3041,31 @@ pub fn run_dispatch(
     Ok(())
 }
 
-/// The fix-CI picks that loop on a pull request, each moved to a worktree;
-/// says why each other one does not. Only a headless run that would otherwise
-/// wait for review loops. docs/dev/ci-loop.md.
+/// The fix-CI picks that loop on a pull request, each moved to a worktree,
+/// and each other one's project with why it does not. Only a headless run
+/// that would otherwise wait for review loops. docs/dev/ci-loop.md.
 fn ci_loop_picks(
     cfg: &config::Config,
     flags: DispatchFlags,
     picks: &mut [dispatch::Pick],
-) -> Vec<String> {
+) -> (Vec<String>, Vec<(String, String)>) {
+    let (mut looping, mut refused) = (Vec::new(), Vec::new());
     if cfg.ci_loop_max == 0 || flags.local || flags.push || flags.interactive {
-        return Vec::new();
+        return (looping, refused);
     }
-    let mut looping = Vec::new();
     for pick in picks.iter_mut().filter(|p| p.key == "ci") {
         match pma_core::ci_loop::refused(&pick.repo) {
             None => {
                 pick.workspace = config::Workspace::Worktree;
                 looping.push(pick.project.clone());
             }
-            Some(why) => println!("{}: no CI loop: {why}", pick.project),
+            Some(why) => {
+                println!("{}: no CI loop: {why}", pick.project);
+                refused.push((pick.project.clone(), why));
+            }
         }
     }
-    looping
+    (looping, refused)
 }
 
 /// Runs each project's fix-CI loop, in parallel, each with its own store.

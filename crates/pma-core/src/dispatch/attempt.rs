@@ -652,19 +652,7 @@ fn finish(
     )
     .ok()
     .and_then(|s| s.parse().ok());
-    run.diffstat = diffstat(run);
-    match changed_paths(run) {
-        Ok(paths) => {
-            run.changed_paths = Some(paths);
-            run.scope_error = None;
-        }
-        Err(e) => {
-            // Not an empty set: that would read as a run that changed
-            // nothing, and pass every scope check.
-            run.changed_paths = None;
-            run.scope_error = Some(e.to_string());
-        }
-    }
+    read_change(run);
     if let Some(f) = failure {
         return Err(f);
     }
@@ -687,11 +675,30 @@ fn finish(
         }
     }
     a.verify_ok = run.verify_ok;
-    // After verify, so it is the tree `pma review` will show.
+    // Again after verify, whose writes are in the tree that is shown,
+    // approved and published: the gates must read that tree.
+    read_change(run);
     run.reviewed_tree = tree(run).ok();
     run.enter(RunState::Ready);
     a.outcome = Some(RunState::Ready.name().into());
     Ok(())
+}
+
+/// Records the run's diffstat and changed paths as the tree now holds them.
+fn read_change(run: &mut Run) {
+    run.diffstat = diffstat(run);
+    match changed_paths(run) {
+        Ok(paths) => {
+            run.changed_paths = Some(paths);
+            run.scope_error = None;
+        }
+        Err(e) => {
+            // Not an empty set: that would read as a run that changed
+            // nothing, and pass every scope check.
+            run.changed_paths = None;
+            run.scope_error = Some(e.to_string());
+        }
+    }
 }
 
 /// Why an agent that exited fails its run: `success` is `None` when it was

@@ -106,6 +106,10 @@ Upgrading from 0.10:
 
 ### Fixed
 
+- A fix-CI round could push a workflow file unreviewed. The run's changed paths were read before verify, but the tree pushed is the one after it, so a file verify wrote escaped the class check. The loop's own CI check read `git diff --name-status` without `-z`, and git quotes a non-ASCII path, which then failed the `.github/` prefix match. Changed paths are now read again after verify, and the loop reads names NUL-separated, with colour, diff drivers and text conversion off.
+
+- The fix-CI loop refused 27 of 53 local repositories, pma among them. Its check counted every `push` trigger and every `write` permission in a workflow file. A release workflow on a version tag, or a publish job behind `if: startsWith(github.ref, 'refs/tags/')`, then stopped the loop, although a round pushes only a `pma/` branch. The check now skips a push filtered to tags or to other branches, and a job whose `if:` a round cannot meet; 44 of the 53 loop. `pull_request_target` now counts as reachable, since it runs with the repository's secrets. A refused run records why, so `pma review` shows it: a job's output reaches no front end.
+
 - `make test` opened the developer's own store. The CLI tests' bare `pma` calls set no `PMA_HOME`, and `lint` and `prune` open the store. A schema bump in the tests then migrated the real store past the installed `pma`. Each such call now gets a fresh `PMA_HOME`.
 
 - A CI run still in progress cleared a failure. CI was judged by each workflow's newest completed run. While a newer run was going, the read fell back to an older commit's run. That run could predate the failure, or the failed run could have been deleted, as in myra. The fix-CI task then vanished. A read now keeps a stored failure while its workflow's newest run is unfinished, and `pma next` marks the task `(CI pending)`. The task text is unchanged, since the attempt counter keys on it. A pending run cannot turn a stored pass into a failure: the older failure must still be in the window.

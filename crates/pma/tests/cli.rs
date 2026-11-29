@@ -8796,6 +8796,12 @@ fn a_loop_stops_after_its_rounds_and_needs_a_read_only_token() {
         "{out}"
     );
     assert!(!out.contains("round 1"), "{out}");
+    // A job's output reaches no front end, so the run says it too.
+    let shown = env.ok(&["review", "1"]);
+    assert!(
+        shown.contains("no CI loop: its workflows get a `write` GITHUB_TOKEN"),
+        "{shown}"
+    );
 }
 
 /// A round whose agent fails leaves the run on its pull request, which still
@@ -8826,6 +8832,28 @@ fn a_failed_round_keeps_its_pull_request_and_new_files_are_guarded() {
     assert!(
         out.contains("round 1: waits in `pma review`")
             && out.contains("it skips a test: +pytest.skip(\"flaky\""),
+        "{out}"
+    );
+    assert!(!env.home.join("pr-made").exists(), "{out}");
+}
+
+/// A workflow that verify writes is in the tree a round would push, so the
+/// gates read that tree; a non-ASCII name, which git quotes, still counts.
+#[test]
+fn a_workflow_written_by_verify_stops_the_round() {
+    let s = Scratch::new("ci-loop-verify-writes");
+    let (env, _) = ci_loop_env(&s, LOOP_CLAUDE, LOOP_GH);
+    let verify = "test -f hello.txt || exit 0; mkdir -p .github/workflows; \
+                  printf 'on: pull_request\\npermissions: write-all\\n' > .github/workflows/\u{fc}.yml";
+    env.ok(&["config", "projects.alpha.verify", verify]);
+    let out = env.ok(&["dispatch", "alpha:ci"]);
+    assert!(out.contains("round 1: waits in `pma review`"), "{out}");
+    assert!(
+        out.contains("it edits CI: .github/workflows/\u{fc}.yml"),
+        "{out}"
+    );
+    assert!(
+        out.contains("outside class B: .github/workflows/\u{fc}.yml"),
         "{out}"
     );
     assert!(!env.home.join("pr-made").exists(), "{out}");

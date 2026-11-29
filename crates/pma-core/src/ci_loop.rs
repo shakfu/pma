@@ -41,13 +41,13 @@ pub fn refused(repo: &Path) -> Option<String> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let events = triggers(&text);
-        on_pr |= events.iter().any(|e| e == "pull_request");
+        let events = events(&text);
+        on_pr |= events.iter().any(|(e, _)| e == "pull_request");
         // A round's branch push, and its pull request, start these.
         let reached: Vec<&str> = events
             .iter()
-            .map(String::as_str)
-            .filter(|e| REACHED.contains(e))
+            .filter(|(e, body)| reaches(e, body))
+            .map(|(e, _)| e.as_str())
             .collect();
         if reached.is_empty() {
             continue;
@@ -80,16 +80,49 @@ pub fn refused(repo: &Path) -> Option<String> {
 }
 
 /// The events a round can start a workflow by: its branch push, the branch's
-/// creation, its pull request, and a workflow run after any of them. Branch
-/// filters are not read, so every `push` counts.
-const REACHED: [&str; 4] = ["push", "create", "pull_request", "workflow_run"];
+/// creation, its pull request, and a workflow run after any of them.
+/// `pull_request_target` runs the base's workflow with its secrets, and may
+/// check out the round's code.
+const REACHED: [&str; 5] = [
+    "push",
+    "create",
+    "pull_request",
+    "pull_request_target",
+    "workflow_run",
+];
+
+/// A workflow's text with comments and trailing blanks cut, line by line.
+fn bare(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or_default().trim_end())
+        .collect()
+}
+
+fn indent(l: &str) -> usize {
+    l.len() - l.trim_start().len()
+}
+
+/// The lines after `lines[at]` indented deeper than it, blank lines skipped.
+fn body<'a>(lines: &[&'a str], at: usize) -> Vec<&'a str> {
+    let depth = indent(lines[at]);
+    lines[at + 1..]
+        .iter()
+        .copied()
+        .filter(|l| !l.trim().is_empty())
+        .take_while(|l| indent(l) > depth)
+        .collect()
+}
 
 /// The events a workflow file's top-level `on:` names, by its text.
+#[cfg(test)]
 fn triggers(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|l| l.split('#').next().unwrap_or_default().trim_end())
-        .collect();
+    events(text).into_iter().map(|(e, _)| e).collect()
+}
+
+/// The events a workflow file's top-level `on:` names, each with the lines
+/// that configure it: its filters, as `branches:` under `push:`.
+fn events(text: &str) -> Vec<(String, Vec<&str>)> {
+    let lines = bare(text);
     fn key(l: &str) -> Option<&str> {
         ["on:", "\"on\":", "'on':", "true:"]
             .iter()
@@ -99,44 +132,226 @@ fn triggers(text: &str) -> Vec<String> {
     let Some(at) = lines.iter().position(|l| key(l).is_some()) else {
         return Vec::new();
     };
-    let words = |s: &str| -> Vec<String> {
-        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .map(String::from)
-            .collect()
-    };
     let inline = key(lines[at]).unwrap_or_default();
     if !inline.is_empty() {
         // `on: push`, `on: [push, pull_request]`, or a flow map; only its
-        // keys name events, but every word is kept, which over-counts.
-        return words(inline);
+        // keys name events, but every word is kept, which over-counts. A
+        // flow map's filters are not read, so its `push` reaches a round.
+        return inline
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .map(|w| (w.to_string(), Vec::new()))
+            .collect();
     }
-    let block: Vec<&str> = lines[at + 1..]
-        .iter()
-        .copied()
-        .filter(|l| !l.trim().is_empty())
-        .take_while(|l| l.starts_with(' ') || l.starts_with('\t'))
-        .collect();
-    let indent = |l: &str| l.len() - l.trim_start().len();
+    let block = body(&lines, at);
     let Some(first) = block.first().map(|l| indent(l)) else {
         return Vec::new();
     };
-    block
-        .iter()
-        .filter(|l| indent(l) == first)
-        .filter_map(|l| {
-            let l = l.trim().trim_start_matches("- ");
-            let name = l.split(':').next()?.trim().trim_matches(['"', '\'']);
-            Some(name.to_string()).filter(|n| !n.is_empty())
+    (0..block.len())
+        .filter(|&i| indent(block[i]) == first)
+        .filter_map(|i| {
+            let l = block[i].trim().trim_start_matches("- ");
+            let (name, rest) = l.split_once(':').unwrap_or((l, ""));
+            let name = name.trim().trim_matches(['"', '\'']);
+            let mut lines = body(&block, i);
+            // `push: {tags: [v*]}` is not read: its push counts.
+            if !matches!(rest.trim(), "" | "{}" | "null" | "~") {
+                lines.clear();
+            }
+            Some((name.to_string(), lines)).filter(|(n, _)| !n.is_empty())
         })
         .collect()
 }
 
-/// The first line of a workflow that gives its jobs a secret or a token that
-/// can write, by its text with quotes dropped. The repository default does
-/// not cap a workflow's own `permissions:`.
+/// Whether event `name`, configured by `body`, starts a workflow for a round:
+/// a push of a `pma/<slug>` branch, its creation, or its pull request. Only a
+/// push's branch and tag filters are read; a filter a round may pass counts.
+fn reaches(name: &str, body: &[&str]) -> bool {
+    if !REACHED.contains(&name) {
+        return false;
+    }
+    if name != "push" {
+        return true;
+    }
+    let listed = |key: &str| filter(body, key);
+    let (branches, ignored) = (listed("branches"), listed("branches-ignore"));
+    match (branches, ignored) {
+        // Tag filters alone exclude every branch push.
+        (None, None) => listed("tags").is_none() && listed("tags-ignore").is_none(),
+        (Some(b), _) => b.iter().any(|p| p.starts_with('!') || may_match(p)),
+        (None, Some(i)) => !i.iter().any(|p| matches_every(p)),
+    }
+}
+
+/// The patterns `key:` lists in `lines`, inline (`[a, b]`, `a`) or as items.
+fn filter(lines: &[&str], key: &str) -> Option<Vec<String>> {
+    let first = indent(lines.first()?);
+    let at = lines.iter().position(|l| {
+        indent(l) == first
+            && l.trim()
+                .strip_prefix(key)
+                .is_some_and(|r| r.starts_with(':'))
+    })?;
+    let unquote = |s: &str| s.trim().trim_matches(['"', '\'']).to_string();
+    let inline = lines[at].trim()[key.len() + 1..].trim();
+    if !inline.is_empty() {
+        let inline = inline.trim_start_matches('[').trim_end_matches(']');
+        return Some(
+            inline
+                .split(',')
+                .map(unquote)
+                .filter(|p| !p.is_empty())
+                .collect(),
+        );
+    }
+    Some(
+        body(lines, at)
+            .iter()
+            .filter_map(|l| l.trim().strip_prefix('-'))
+            .map(unquote)
+            .collect(),
+    )
+}
+
+/// Whether a branch filter pattern may match some `pma/<slug>`. A slug has no
+/// `/`. GitHub's `*` stops at `/`; `**` does not. Over-counts where unsure.
+fn may_match(pattern: &str) -> bool {
+    const BRANCH: &str = "pma/";
+    let literal = pattern
+        .split(['*', '?', '[', '+'])
+        .next()
+        .unwrap_or_default();
+    if literal.len() == pattern.len() {
+        return pattern.starts_with(BRANCH);
+    }
+    if literal.len() >= BRANCH.len() {
+        return literal.starts_with(BRANCH);
+    }
+    BRANCH.starts_with(literal) && pattern != "*"
+}
+
+/// Whether a `branches-ignore` pattern matches every `pma/<slug>`.
+fn matches_every(pattern: &str) -> bool {
+    matches!(pattern, "**" | "pma/*" | "pma/**" | "pma/**/*")
+}
+
+/// Line ranges of the jobs whose `if:` is false for every round, so their
+/// permissions and secrets are out of a round's reach. An `if:` with `||`
+/// counts as reachable; a conjunct is false only by the forms `false_for_round`
+/// knows.
+fn gated(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
+    let Some(jobs) = lines.iter().position(|l| *l == "jobs:") else {
+        return Vec::new();
+    };
+    let ids: Vec<usize> = {
+        let all = body(lines, jobs);
+        let Some(depth) = all.first().map(|l| indent(l)) else {
+            return Vec::new();
+        };
+        (jobs + 1..lines.len())
+            .take_while(|&i| lines[i].trim().is_empty() || indent(lines[i]) > 0)
+            .filter(|&i| !lines[i].trim().is_empty() && indent(lines[i]) == depth)
+            .collect()
+    };
+    let end = (jobs + 1..lines.len())
+        .find(|&i| !lines[i].trim().is_empty() && indent(lines[i]) == 0)
+        .unwrap_or(lines.len());
+    let mut out = Vec::new();
+    for (n, &start) in ids.iter().enumerate() {
+        let stop = ids.get(n + 1).copied().unwrap_or(end);
+        let job: Vec<&str> = lines[start..stop].to_vec();
+        let Some(depth) = body(&job, 0).first().map(|l| indent(l)) else {
+            continue;
+        };
+        let Some(at) = (1..job.len())
+            .find(|&i| indent(job[i]) == depth && job[i].trim_start().starts_with("if:"))
+        else {
+            continue;
+        };
+        let mut cond = job[at].trim_start()[3..].to_string();
+        for l in body(&job, at) {
+            cond.push(' ');
+            cond.push_str(l.trim());
+        }
+        if false_for_round(&cond) {
+            out.push(start..stop);
+        }
+    }
+    out
+}
+
+/// Whether a job's `if:` is false for every event a round starts: a push of a
+/// `pma/` branch, its creation, its pull request, or a run after one.
+fn false_for_round(cond: &str) -> bool {
+    let cond: String = cond
+        .trim()
+        .trim_start_matches(['>', '|', '-', '+'])
+        .replace("${{", "")
+        .replace("}}", "")
+        .replace('"', "'")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    // The top-level `&&` terms; a `||` outside parentheses may be true.
+    let mut terms = vec![String::new()];
+    let (mut depth, mut chars) = (0i32, cond.chars().peekable());
+    while let Some(ch) = chars.next() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '&' | '|' if depth == 0 && chars.peek() == Some(&ch) => {
+                chars.next();
+                if ch == '|' {
+                    return false;
+                }
+                terms.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(term) = terms.last_mut() {
+            term.push(ch);
+        }
+    }
+    terms.iter().any(|c| {
+        // A term in parentheses holds a `||` or another `&&`; not read.
+        if c.starts_with('(') {
+            return false;
+        }
+        let name = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        };
+        let event = c
+            .strip_prefix("github.event_name==")
+            .or_else(|| c.strip_suffix("==github.event_name"))
+            .map(|e| e.trim_matches('\''));
+        let input = c
+            .strip_prefix("github.event.inputs.")
+            .or_else(|| c.strip_prefix("inputs."))
+            .map(|i| {
+                i.strip_suffix("==true")
+                    .or(i.strip_suffix("=='true'"))
+                    .unwrap_or(i)
+            });
+        c.starts_with("startswith(github.ref,'refs/tags")
+            || c == "github.ref_type=='tag'"
+            || event.is_some_and(|e| name(e) && !REACHED.contains(&e))
+            || input.is_some_and(name)
+    })
+}
+
+/// The first line of a workflow that gives a job a round can run a secret or
+/// a token that can write, by its text with quotes dropped. The repository
+/// default does not cap a workflow's own `permissions:`.
 fn exposure(text: &str) -> Option<&str> {
+    let skipped = gated(&bare(text));
     text.lines()
+        .enumerate()
+        .filter(|(i, _)| !skipped.iter().any(|r| r.contains(i)))
+        .map(|(_, l)| l)
         .find(|raw| {
             let l: String = raw
                 .split('#')
@@ -181,17 +396,32 @@ fn guards(run: &Run) -> Vec<String> {
         Ok(t) => t,
         Err(e) => return vec![format!("its tree is unreadable: {e}")],
     };
+    // Unquoted paths and plain text: git quotes a non-ASCII path, a colour
+    // setting prefixes each `+`, and a diff driver can replace the text.
     let read = |args: &[&str]| {
-        let mut all = vec!["diff", "--no-renames"];
+        let mut all = vec![
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+        ];
         all.extend(args);
         all.extend([run.base.as_str(), tree.as_str()]);
         dispatch::wt_git(run, &all).map_err(|e| e.to_string())
     };
     let mut out = Vec::new();
-    match read(&["--name-status"]) {
+    match read(&["--name-status", "-z"]) {
         Ok(names) => {
-            let entries: Vec<(&str, &str)> =
-                names.lines().filter_map(|l| l.split_once('\t')).collect();
+            let fields: Vec<&str> = names.split('\0').filter(|f| !f.is_empty()).collect();
+            let entries: Vec<(&str, &str)> = fields
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[s, p]| (*s, *p))
+                .collect();
             let ci: Vec<&str> = entries
                 .iter()
                 .map(|(_, p)| *p)
@@ -747,6 +977,92 @@ mod tests {
             None
         );
         assert_eq!(exposure("      - name: check no secrets leak\n"), None);
+    }
+
+    /// A round pushes a `pma/<slug>` branch and opens a pull request; a push
+    /// filtered to tags or to other branches never starts for it.
+    #[test]
+    fn a_push_filter_says_whether_a_round_starts_the_workflow() {
+        let reached = |t: &str| -> Vec<String> {
+            events(t)
+                .into_iter()
+                .filter(|(e, b)| reaches(e, b))
+                .map(|(e, _)| e)
+                .collect()
+        };
+        for (on, starts) in [
+            ("on:\n  push:\n    tags: ['v*']\n", false),
+            ("on:\n  push:\n    tags:\n      - '[0-9]+.*'\n", false),
+            ("on:\n  push:\n    branches: [main, dev]\n", false),
+            ("on:\n  push:\n    branches:\n      - main\n", false),
+            ("on:\n  push:\n    branches: ['*']\n", false),
+            ("on:\n  push:\n    branches: [\"**\"]\n", true),
+            ("on:\n  push:\n    branches: [pma/*]\n", true),
+            (
+                "on:\n  push:\n    branches: [main]\n    tags: [v*]\n",
+                false,
+            ),
+            ("on:\n  push:\n    branches-ignore: [pma/**]\n", false),
+            ("on:\n  push:\n    branches-ignore: [gh-pages]\n", true),
+            ("on:\n  push:\n    paths: [Cargo.lock]\n", true),
+            ("on:\n  push:\n", true),
+            ("on: push\n", true),
+            ("on:\n  push: {tags: [v*]}\n", true),
+            ("on:\n  workflow_dispatch:\n  schedule:\n", false),
+        ] {
+            assert_eq!(!reached(on).is_empty(), starts, "{on}");
+        }
+        assert_eq!(
+            reached("on:\n  push:\n    tags: [v*]\n  pull_request:\n    branches: [main]\n"),
+            ["pull_request"]
+        );
+        assert_eq!(
+            reached("on:\n  pull_request_target:\n"),
+            ["pull_request_target"]
+        );
+    }
+
+    /// A job whose `if:` no round satisfies holds permissions and secrets
+    /// out of a round's reach.
+    #[test]
+    fn a_job_no_round_runs_exposes_nothing() {
+        let job = |cond: &str| {
+            format!(
+                "on: [push, pull_request]\njobs:\n  test:\n    runs-on: x\n  release:\n    \
+                 needs: test\n{cond}    permissions:\n      contents: write\n    steps:\n      \
+                 - run: x\n"
+            )
+        };
+        for cond in [
+            "    if: startsWith(github.ref, 'refs/tags/')\n",
+            "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n",
+            "    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}\n",
+            "    if: inputs.publish\n",
+            "    if: github.event.inputs.release == 'true'\n",
+            "    if: >-\n      github.ref_type == 'tag' &&\n      (github.event_name == 'push' || inputs.upload)\n",
+        ] {
+            assert_eq!(exposure(&job(cond)), None, "{cond}");
+        }
+        for cond in [
+            "",
+            "    if: github.event_name == 'push'\n",
+            "    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'pull_request'\n",
+            "    if: \"!startsWith(github.ref, 'refs/tags/')\"\n",
+            "    if: inputs.tag != ''\n",
+            "    if: (startsWith(github.ref, 'refs/tags/') || inputs.x)\n",
+        ] {
+            assert_eq!(exposure(&job(cond)), Some("contents: write"), "{cond}");
+        }
+        // The workflow's own permissions reach every job.
+        let top = "on: push\npermissions:\n  contents: write\njobs:\n  a:\n    if: inputs.x\n";
+        assert_eq!(exposure(top), Some("contents: write"));
+    }
+
+    /// pma's own release workflow, which runs on a version tag or by hand.
+    #[test]
+    fn a_release_workflow_does_not_stop_the_loop() {
+        let text = include_str!("../../../.github/workflows/release.yml");
+        assert!(events(text).iter().all(|(e, b)| !reaches(e, b)));
     }
 
     #[test]

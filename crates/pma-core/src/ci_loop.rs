@@ -387,14 +387,17 @@ fn slug_of(repo: &Path) -> Result<String> {
     Ok(crate::scan::github_slug(url.trim()).ok_or("origin is not on GitHub")?)
 }
 
-/// What a round's change does that the loop leaves to a person: it edits CI
-/// itself, deletes a test, or skips one. A checks pass then proves nothing.
+/// What a round's change does that the loop leaves to a person, and the
+/// workflows it edits. It stops on a workflow that gives a round's code a
+/// secret or a write token, a `.github/` edit outside `CI_PATHS`, a deleted
+/// test, or a skip. An edited workflow does not stop it: checks that pass may
+/// then be checks the round changed, so the note goes on the pull request.
 /// It reads the tree that would be published, new files included, with a
 /// rename read as a deletion.
-fn guards(run: &Run) -> Vec<String> {
+fn guards(run: &Run) -> (Vec<String>, Vec<String>) {
     let tree = match dispatch::tree(run) {
         Ok(t) => t,
-        Err(e) => return vec![format!("its tree is unreadable: {e}")],
+        Err(e) => return (vec![format!("its tree is unreadable: {e}")], Vec::new()),
     };
     // Unquoted paths and plain text: git quotes a non-ASCII path, a colour
     // setting prefixes each `+`, and a diff driver can replace the text.
@@ -412,7 +415,7 @@ fn guards(run: &Run) -> Vec<String> {
         all.extend([run.base.as_str(), tree.as_str()]);
         dispatch::wt_git(run, &all).map_err(|e| e.to_string())
     };
-    let mut out = Vec::new();
+    let (mut out, mut workflows) = (Vec::new(), Vec::new());
     match read(&["--name-status", "-z"]) {
         Ok(names) => {
             let fields: Vec<&str> = names.split('\0').filter(|f| !f.is_empty()).collect();
@@ -422,13 +425,34 @@ fn guards(run: &Run) -> Vec<String> {
                 .iter()
                 .map(|[s, p]| (*s, *p))
                 .collect();
+            let workflow = |p: &str| {
+                crate::class::CI_PATHS
+                    .iter()
+                    .any(|g| crate::scan::glob_match(g, p))
+            };
             let ci: Vec<&str> = entries
                 .iter()
                 .map(|(_, p)| *p)
-                .filter(|p| p.starts_with(".github/"))
+                .filter(|p| p.starts_with(".github/") && !workflow(p))
                 .collect();
             if !ci.is_empty() {
                 out.push(format!("it edits CI: {}", ci.join(" ")));
+            }
+            for (status, path) in entries.iter().filter(|(_, p)| workflow(p)) {
+                workflows.push(path.to_string());
+                if *status == "D" {
+                    continue;
+                }
+                let shown = dispatch::wt_git(run, &["show", &format!("{tree}:{path}")]);
+                match shown {
+                    Ok(text) => {
+                        let reached = events(&text).iter().any(|(e, b)| reaches(e, b));
+                        if let Some(line) = exposure(&text).filter(|_| reached) {
+                            out.push(format!("its {path} gives a round's code `{line}`"));
+                        }
+                    }
+                    Err(e) => out.push(format!("its {path} is unreadable: {e}")),
+                }
             }
             let tests: Vec<&str> = entries
                 .iter()
@@ -445,7 +469,7 @@ fn guards(run: &Run) -> Vec<String> {
         Ok(diff) => out.extend(skip(&diff).map(|l| format!("it skips a test: {}", l.trim()))),
         Err(e) => out.push(format!("its diff is unreadable: {e}")),
     }
-    out
+    (out, workflows)
 }
 
 /// Whether `path` names a test file, by the usual conventions.
@@ -765,7 +789,8 @@ fn rounds(
                 run.route.as_deref().unwrap_or("-")
             ));
         }
-        reasons.extend(guards(&run));
+        let (stops, workflows) = guards(&run);
+        reasons.extend(stops);
         let tip = format!("{}^{{tree}}", dispatch::pr_tip_ref(&run));
         if round > 1 && dispatch::tree(&run)? == dispatch::wt_git(&run, &["rev-parse", &tip])? {
             reasons.push("the round changed nothing".into());
@@ -824,6 +849,12 @@ fn rounds(
         }
         let short = |s: &str| s[..s.len().min(7)].to_string();
         let why = match checked {
+            Checked::Passed if !workflows.is_empty() => format!(
+                "CI passed on {url} after {round} round(s), with workflows it edited: {}; \
+                 read them before `pma merge {}`",
+                workflows.join(" "),
+                run.id
+            ),
             Checked::Passed => {
                 say(format!(
                     "CI passed on {url} after {round} round(s); review it, then `pma merge {}`",

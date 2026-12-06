@@ -14,7 +14,7 @@ A second round is needed about 1 time in 16. The loop takes the waiting out of t
 
 ## Preconditions, checked at dispatch
 
-- Task `ci`, headless, and neither `--local` nor `--push`. `ci_loop.max` (3) above 0. Every such dispatch loops, `--auto` included; `ci_loop.max 0` turns it off.
+- Task `ci`, headless, and not `--local`. `ci_loop.max` (3) above 0. Every such dispatch loops, `--auto` and `--push` included; `ci_loop.max 0` turns it off. With `--push`, a refused loop leaves the run in review rather than pushing it to the default branch.
 - The run gets its own worktree on a `pma/` branch, whatever `workspace` says. The clone is not touched.
 - `gh` on `PATH`, origin on GitHub.
 - A workflow file's top-level `on:` names `pull_request`, read from its text. Otherwise the dispatch prints `no CI loop: <why>` and the run goes ahead as before.
@@ -29,7 +29,8 @@ A second round is needed about 1 time in 16. The loop takes the waiting out of t
    - verify failed;
    - the run's route is `propose`;
    - the diff is empty;
-   - the diff touches `.github/`;
+   - the diff touches `.github/` outside `.github/workflows/`;
+   - an edited workflow that a round starts names a secret, `secrets: inherit` or a `write` permission, read from the round's tree. The dispatch-time check reads only the clone, and a workflow's own `permissions:` is not capped by the repository default;
    - the diff deletes a test file or adds a skip marker. The checks read the tree that would be published, new files included, and a rename counts as a deletion. `|| true` counts only in a Makefile, justfile, `package.json`, `tox.ini`, `noxfile.py` or a file named for tests.
 
    The run's own gates are `accept::loop_reasons`: `review_reasons` without the class B rule that a base which already passed proves nothing. A fix-CI run's local verify usually passes at the base, as on 8 of the 11 headless runs with both results recorded; the pull request's checks judge it instead. From round 2, a round whose tree equals the branch's also stops.
@@ -41,7 +42,7 @@ A second round is needed about 1 time in 16. The loop takes the waiting out of t
 
 | Checks on `pr_head` | Next |
 |-|-|
-| all pass | Say so with the URL. The loop ends; pma does not merge. |
+| all pass | Say so with the URL. The loop ends; pma does not merge. If the round edited a workflow, the run records which, since those checks may be the ones that passed. |
 | a failure, rounds left | `gh run rerun --failed` once per Actions run. A higher `attempt` number says the re-run started, so the old failure is not read as its result. If it still fails, go to the next round. |
 | a failure, no rounds left | The run stays `pr-open` with the error, under "For you" in `pma next`. |
 | no check within 10 min | Stop: CI does not run on this pull request. |

@@ -77,7 +77,7 @@ fn reasons(run: &Run, ci_judges: bool) -> Vec<String> {
         )),
         Some(paths) if paths.is_empty() => reasons.push("the run changed nothing".into()),
         Some(paths) => {
-            let outside = class.violations(&run.scope, paths);
+            let outside = class.violations_for(&run.task_key, &run.scope, paths);
             if !outside.is_empty() {
                 reasons.push(format!(
                     "outside class {}: {}",

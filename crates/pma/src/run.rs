@@ -111,6 +111,9 @@ pub fn run(req: Request) -> Result<()> {
             let in_clone = !req.worktree && cfg.workspace == pma_core::config::Workspace::Clone;
             if req.confirm.dry_run || bulk {
                 let goes = match (in_clone, req.push, local) {
+                    (_, true, _) if signal == "ci" && cfg.ci_loop_max > 0 => {
+                        "each fix on a pull request until its checks pass"
+                    }
                     (true, true, _) => "each edit made in its clone and pushed when clean",
                     (true, false, _) => "each edit made in its clone, waiting for review",
                     (false, true, _) => "each edit pushed when clean",

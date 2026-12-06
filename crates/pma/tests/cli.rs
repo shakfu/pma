@@ -884,12 +884,17 @@ fn push_approves_and_pushes_clean_runs() {
     assert!(git_out(&alpha, &["status", "--short"]).is_empty());
 
     // Green at the base and green at the head proves nothing for specified
-    // work, so this one waits.
+    // work, so this one waits, and the job says it did not push.
     env.ok(&["scan", "--offline"]);
-    let out = env.ok(&["dispatch", "alpha:7", "--push"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:7", "--push"]);
     assert!(
         out.contains("waits in `pma review`") && out.contains("base already passed"),
         "{out}"
+    );
+    assert!(!success, "{out}{err}");
+    assert!(
+        err.contains("1 run(s) asked to push wait in `pma review`"),
+        "{err}"
     );
     assert_eq!(
         fs::read_to_string(alpha.join("second.txt")).unwrap(),
@@ -2640,7 +2645,7 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
     env.ok(&["config", "integration", "minos"]);
     env.ok(&["config", "workspace", "clone"]);
     let (out, err, success) = with_minos(&env, &["dispatch", "alpha:5", "--push"]);
-    assert!(success, "{out}{err}");
+    assert!(!success && err.contains("asked to push wait"), "{out}{err}");
     assert!(
         out.contains("waits in `pma review`") && out.contains("denied 1 action"),
         "{out}"
@@ -2674,7 +2679,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","t
     let s = Scratch::new("denied");
     let (env, origin, _) = dispatch_env(&s, &[("claude", DENIED_CLAUDE)]);
     env.ok(&["config", "workspace", "clone"]);
-    let out = env.ok(&["dispatch", "alpha:5", "--push"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:5", "--push"]);
+    assert!(!success && err.contains("asked to push wait"), "{out}{err}");
     assert!(
         out.contains("waits in `pma review`") && out.contains("denied 1 action"),
         "{out}"
@@ -8753,6 +8759,44 @@ fn a_fix_ci_run_loops_on_its_pull_request_until_checks_pass() {
     );
 }
 
+/// `--push` on a fix-CI task loops like a plain dispatch and ends at the
+/// green pull request: nothing reaches the default branch. Where the loop is
+/// refused, the run waits for review and the job fails, so a front end shows
+/// that nothing was pushed.
+#[test]
+fn push_on_a_fix_ci_task_ends_at_a_green_pull_request() {
+    let s = Scratch::new("ci-loop-push");
+    let (env, origin) = ci_loop_env(&s, LOOP_CLAUDE, LOOP_GH);
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    let out = env.ok(&["dispatch", "alpha:ci", "--push"]);
+    assert!(
+        out.contains("CI passed on https://github.com/me/alpha/pull/1"),
+        "{out}"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "main is untouched"
+    );
+    assert!(env.ok(&["review", "1"]).contains("pr-open"));
+
+    let s = Scratch::new("ci-loop-push-write");
+    let gh = LOOP_GH.replace("echo read ;;", "echo write ;;");
+    let (env, origin) = ci_loop_env(&s, LOOP_CLAUDE, &gh);
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:ci", "--push"]);
+    assert!(!success, "{out}{err}");
+    assert!(
+        out.contains("waits in `pma review`: no CI loop: its workflows get a `write`"),
+        "{out}"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "main is untouched"
+    );
+}
+
 /// A loop out of rounds leaves the pull request open with why, and charges
 /// the task one attempt. A repository whose workflows get a token that can
 /// write does not loop, and its run waits for review as before.
@@ -8839,6 +8883,8 @@ fn a_failed_round_keeps_its_pull_request_and_new_files_are_guarded() {
 
 /// A workflow that verify writes is in the tree a round would push, so the
 /// gates read that tree; a non-ASCII name, which git quotes, still counts.
+/// A fix-CI run may edit a workflow, so the class does not object; the
+/// workflow's write permission does.
 #[test]
 fn a_workflow_written_by_verify_stops_the_round() {
     let s = Scratch::new("ci-loop-verify-writes");
@@ -8849,11 +8895,48 @@ fn a_workflow_written_by_verify_stops_the_round() {
     let out = env.ok(&["dispatch", "alpha:ci"]);
     assert!(out.contains("round 1: waits in `pma review`"), "{out}");
     assert!(
-        out.contains("it edits CI: .github/workflows/\u{fc}.yml"),
+        out.contains(
+            "its .github/workflows/\u{fc}.yml gives a round's code `permissions: write-all`"
+        ),
         "{out}"
     );
+    assert!(!out.contains("outside class B"), "{out}");
+    assert!(!env.home.join("pr-made").exists(), "{out}");
+}
+
+/// A round may edit a workflow that gets no secret and no write token. Its
+/// pull request goes green and says which workflows it edited, since those
+/// checks may be the ones that passed. Other `.github/` files still stop a
+/// round.
+#[test]
+fn a_round_may_edit_a_workflow_and_says_so() {
+    let s = Scratch::new("ci-loop-edits-workflow");
+    let edits = LOOP_CLAUDE.replace(
+        "echo hi > hello.txt",
+        "echo hi > hello.txt; printf 'on:\\n  push:\\n  pull_request:\\njobs:\\n  test:\\n    runs-on: x\\n' > .github/workflows/ci.yml",
+    );
+    let (env, _) = ci_loop_env(&s, &edits, LOOP_GH);
+    let out = env.ok(&["dispatch", "alpha:ci"]);
     assert!(
-        out.contains("outside class B: .github/workflows/\u{fc}.yml"),
+        out.contains("after 2 round(s), with workflows it edited: .github/workflows/ci.yml"),
+        "{out}"
+    );
+    let shown = env.ok(&["review", "1"]);
+    assert!(
+        shown.contains("pr-open") && shown.contains("read them before `pma merge 1`"),
+        "{shown}"
+    );
+
+    let s = Scratch::new("ci-loop-edits-owners");
+    let owners = LOOP_CLAUDE.replace(
+        "echo hi > hello.txt",
+        "echo hi > hello.txt; echo '* @me' > .github/CODEOWNERS",
+    );
+    let (env, _) = ci_loop_env(&s, &owners, LOOP_GH);
+    let out = env.ok(&["dispatch", "alpha:ci"]);
+    assert!(
+        out.contains("round 1: waits in `pma review`")
+            && out.contains("it edits CI: .github/CODEOWNERS"),
         "{out}"
     );
     assert!(!env.home.join("pr-made").exists(), "{out}");

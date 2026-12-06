@@ -21,11 +21,15 @@ pub enum Class {
     Never,
 }
 
-/// Paths no class but A- may touch, whatever class was predicted. A workflow
-/// runs with repository tokens and CI validates the changed workflow rather
-/// than checking it, so the green-CI gate is worth least exactly where the
-/// change is most dangerous.
+/// Paths no class but A- may touch, whatever class was predicted, bar
+/// `CI_PATHS` for a fix-CI run. A workflow runs with repository tokens and CI
+/// validates the changed workflow rather than checking it, so the green-CI
+/// gate is worth least exactly where the change is most dangerous.
 pub const PRIVILEGED: [&str; 4] = [".github/**", "LICENSE", "COPYING", "**/.netrc"];
+
+/// Privileged paths a fix-CI run may also edit: the failure is often there.
+/// `ci_loop` stops a round whose edit gives the round a secret or a write token.
+pub const CI_PATHS: [&str; 1] = [".github/workflows/**"];
 
 /// Files `pma` writes itself. No class may change one: an agent is told not
 /// to, and publishing marks the item done after the rebase. Keeping the file out of
@@ -116,6 +120,20 @@ impl Class {
             })
             .map(String::as_str)
             .collect()
+    }
+
+    /// `violations` for a run of task `key`.
+    pub fn violations_for<'a>(
+        self,
+        key: &str,
+        scope: &[String],
+        paths: &'a [String],
+    ) -> Vec<&'a str> {
+        let mut out = self.violations(scope, paths);
+        if key == "ci" {
+            out.retain(|p| !CI_PATHS.iter().any(|g| crate::scan::glob_match(g, p)));
+        }
+        out
     }
 
     /// Whether an agent may be dispatched to this class at all.
@@ -223,6 +241,22 @@ mod tests {
         assert_eq!(
             p.violations(&p.scope(), &paths(&["src/main.rs"])),
             ["src/main.rs"]
+        );
+    }
+
+    /// A fix-CI run may edit a workflow, and no other privileged path; any
+    /// other task may not.
+    #[test]
+    fn a_fix_ci_run_may_edit_workflows() {
+        let b = Class::Specified;
+        let changed = paths(&[".github/workflows/ci.yml", ".github/CODEOWNERS", "src/a.rs"]);
+        assert_eq!(
+            b.violations_for("ci", &[], &changed),
+            [".github/CODEOWNERS"]
+        );
+        assert_eq!(
+            b.violations_for("7", &[], &changed),
+            [".github/workflows/ci.yml", ".github/CODEOWNERS"]
         );
     }
 

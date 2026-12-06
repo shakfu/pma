@@ -3030,27 +3030,36 @@ pub fn run_dispatch(
     let (looped, finished): (Vec<store::Run>, Vec<store::Run>) = finished
         .into_iter()
         .partition(|r| r.task_key == "ci" && looping.contains(&r.project));
-    if flags.push {
-        push_clean(&store, &home, &p.cfg, finished)?;
-    }
+    let mut held = match flags.push {
+        true => push_clean(&store, &home, &p.cfg, finished)?,
+        false => 0,
+    };
     if !looped.is_empty() {
         // Each round takes the project's lock while it works, not while CI runs.
         drop(session);
-        drive_ci_loops(&home, &p.cfg, looped)?;
+        let stopped = drive_ci_loops(&home, &p.cfg, looped)?;
+        if flags.push {
+            held += stopped;
+        }
     }
-    Ok(())
+    // A job's output reaches no front end; a failed job shows its last line.
+    match held {
+        0 => Ok(()),
+        n => Err(format!("{n} run(s) asked to push wait in `pma review`").into()),
+    }
 }
 
 /// The fix-CI picks that loop on a pull request, each moved to a worktree,
-/// and each other one's project with why it does not. Only a headless run
-/// that would otherwise wait for review loops. docs/dev/ci-loop.md.
+/// and each other one's project with why it does not. A headless run loops
+/// unless `--local` keeps it on this machine; `--push` ends it at a green
+/// pull request. docs/dev/ci-loop.md.
 fn ci_loop_picks(
     cfg: &config::Config,
     flags: DispatchFlags,
     picks: &mut [dispatch::Pick],
 ) -> (Vec<String>, Vec<(String, String)>) {
     let (mut looping, mut refused) = (Vec::new(), Vec::new());
-    if cfg.ci_loop_max == 0 || flags.local || flags.push || flags.interactive {
+    if cfg.ci_loop_max == 0 || flags.local || flags.interactive {
         return (looping, refused);
     }
     for pick in picks.iter_mut().filter(|p| p.key == "ci") {
@@ -3069,29 +3078,39 @@ fn ci_loop_picks(
 }
 
 /// Runs each project's fix-CI loop, in parallel, each with its own store.
+/// Returns how many stopped before a pull request, still `ready`.
 fn drive_ci_loops(
     home: &std::path::Path,
     cfg: &config::Config,
     runs: Vec<store::Run>,
-) -> store::Result<()> {
-    let stopped = std::sync::atomic::AtomicUsize::new(0);
+) -> store::Result<usize> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let (failed, held) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|s| {
         for run in runs {
-            let stopped = &stopped;
+            let (failed, held) = (&failed, &held);
             s.spawn(move || {
                 let (id, project) = (run.id, run.project.clone());
                 let mut say = |line: String| println!("#{id} {project}: {line}");
-                let driven = Store::open_default()
-                    .and_then(|store| pma_core::ci_loop::drive(&store, home, cfg, run, &mut say));
-                if let Err(e) = driven {
-                    say(e.to_string());
-                    stopped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let driven = Store::open_default().and_then(|store| {
+                    pma_core::ci_loop::drive(&store, home, cfg, run, &mut say)?;
+                    Ok(store.run(id)?.state)
+                });
+                match driven {
+                    Err(e) => {
+                        say(e.to_string());
+                        failed.fetch_add(1, Relaxed);
+                    }
+                    Ok(store::RunState::Ready) => {
+                        held.fetch_add(1, Relaxed);
+                    }
+                    Ok(_) => {}
                 }
             });
         }
     });
-    match stopped.into_inner() {
-        0 => Ok(()),
+    match failed.into_inner() {
+        0 => Ok(held.into_inner()),
         n => Err(format!("{n} CI loop(s) stopped on an error").into()),
     }
 }
@@ -3148,18 +3167,33 @@ fn bundled(picks: Vec<dispatch::Pick>) -> (Vec<dispatch::Pick>, Vec<String>) {
 }
 
 /// Approves and pushes each finished run whose recorded gates are clean;
-/// names why each other one waits in `pma review`.
+/// names why each other one waits in `pma review`. Returns how many changed
+/// something and were not pushed.
 fn push_clean(
     store: &Store,
     home: &std::path::Path,
     cfg: &config::Config,
     finished: Vec<store::Run>,
-) -> Result<()> {
+) -> Result<usize> {
     let by = api::whoami();
     let mut approved = Vec::new();
+    let mut held = 0;
     for mut run in finished {
-        let reasons = pma_core::accept::review_reasons(&run);
+        let mut reasons = pma_core::accept::review_reasons(&run);
+        // A fix-CI run the loop refused does not go to the default branch
+        // instead; `ci_loop.max 0` is what restores a direct push.
+        if let Some(why) = run.error.as_ref().filter(|e| e.starts_with("no CI loop")) {
+            reasons.push(why.clone());
+        }
+        if run.changed_nothing() {
+            println!(
+                "#{} {}: changed nothing; nothing to push",
+                run.id, run.project
+            );
+            continue;
+        }
         if !reasons.is_empty() {
+            held += 1;
             println!(
                 "#{} {}: waits in `pma review`: {}",
                 run.id,
@@ -3184,11 +3218,14 @@ fn push_clean(
                 println!("#{} {}: {said}", run.id, run.project);
                 ticked.push((run.project.clone(), run.repo.clone()));
             }
-            Err(e) => println!("#{} {}: not pushed: {e}", run.id, run.project),
+            Err(e) => {
+                held += 1;
+                println!("#{} {}: not pushed: {e}", run.id, run.project)
+            }
         },
     )?;
     rescan_ticked(ticked);
-    Ok(())
+    Ok(held)
 }
 
 /// Whether `line` is an item a run in review has ticked in its clone, which

@@ -1613,7 +1613,10 @@ impl App {
                     .copied()
                     .collect();
                 next_first(&mut fit, &pick);
-                let mut pairs: Vec<(&str, &str)> = fit.iter().map(|b| (b.key, keys::label(b, self.integration))).collect();
+                let mut pairs: Vec<(&str, &str)> = fit
+                    .iter()
+                    .map(|b| (b.key, keys::label(b, self.integration)))
+                    .collect();
                 if matches!(pick, Pick::Run { .. }) {
                     pairs.push(("v", "diff in pager"));
                 }
@@ -1675,7 +1678,10 @@ impl App {
             .copied()
             .collect();
         next_first(&mut fit, &pick);
-        let mut pairs: Vec<(&str, &str)> = fit.iter().map(|b| (b.key, keys::label(b, self.integration))).collect();
+        let mut pairs: Vec<(&str, &str)> = fit
+            .iter()
+            .map(|b| (b.key, keys::label(b, self.integration)))
+            .collect();
         pairs.extend([("?", "keys"), ("q", "quit")]);
         hints(p, &pairs)
     }

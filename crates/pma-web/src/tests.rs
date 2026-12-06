@@ -75,7 +75,7 @@ fn picks_round_trip_through_json() {
 /// server parses back.
 #[test]
 fn the_key_table_reaches_the_page_whole() {
-    let k = keys_json();
+    let k = keys_json(Integration::Herdr);
     let tabs: Vec<&str> = k["tabs"]
         .as_array()
         .unwrap()
@@ -130,7 +130,7 @@ fn tokens_are_compared_whole() {
 /// in the TUI and does nothing in the browser.
 #[test]
 fn the_page_handles_every_command() {
-    let mut kinds: Vec<String> = keys_json()["bindings"]
+    let mut kinds: Vec<String> = keys_json(Integration::Herdr)["bindings"]
         .as_array()
         .unwrap()
         .iter()
@@ -205,4 +205,21 @@ fn usage_events_from_the_page_are_checked() {
     let long =
         usage_event(&json!({ "ev": "pane", "tab": "inbox", "pane": "p".repeat(500) })).unwrap();
     assert_eq!(long.pane.unwrap().len(), 500, "cut when written, not here");
+}
+
+/// `H` names the configured backend on the page as in the TUI.
+#[test]
+fn the_key_table_names_the_backend() {
+    let h = |i| {
+        keys_json(i)["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["command"]["act"] == "OpenPane")
+            .unwrap()["label"]
+            .clone()
+    };
+    assert_eq!(h(Integration::Herdr), "open in herdr");
+    assert_eq!(h(Integration::Rex), "open in rex");
+    assert_eq!(h(Integration::Minos), "open in minos");
 }

@@ -23,6 +23,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use pma_core::api;
+use pma_core::config::Integration;
 use pma_core::keys::{self, Act, Ask, Command, Tab};
 use pma_core::report_runs::By;
 use pma_core::screen::{self, Body, Item, Pick, Screen};
@@ -187,7 +188,15 @@ fn route(req: &Request, ctx: &Ctx) -> Response {
                 _ => Response::status(403),
             }
         }
-        ("GET", "/api/keys") => Response::json(200, &keys_json()),
+        ("GET", "/api/keys") => {
+            // Without a store the page still gets its keys, as before.
+            let integration = (ctx.open)()
+                .ok()
+                .and_then(|s| api::config(&s).ok())
+                .map(|c| c.integration)
+                .unwrap_or_default();
+            Response::json(200, &keys_json(integration))
+        }
         ("GET", "/api/screen") => {
             let Some(tab) = req.param("tab").as_deref().and_then(tab_named) else {
                 return Response::status(400);
@@ -537,7 +546,8 @@ fn act_named(v: &Value) -> Option<Act> {
     Act::ALL.into_iter().find(|a| a.name() == name)
 }
 
-fn keys_json() -> Value {
+/// The key table, with labels for `integration`.
+fn keys_json(integration: Integration) -> Value {
     let bindings: Vec<Value> = keys::BINDINGS
         .iter()
         .map(|b| {
@@ -568,7 +578,7 @@ fn keys_json() -> Value {
                 "command": command,
                 "tabs": b.tabs.iter().map(|t| t.title()).collect::<Vec<_>>(),
                 "ask": ask,
-                "label": b.label,
+                "label": keys::label(b, integration),
             })
         })
         .collect();

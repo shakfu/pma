@@ -24,6 +24,7 @@ use ratatui::widgets::{
 };
 
 use pma_core::api::{self, Action, Outcome, Query, View};
+use pma_core::config::Integration;
 use pma_core::keys::{self, Act, Ask, Command, Tab};
 use pma_core::report_runs::By;
 use pma_core::screen::{self, Body, Detail, Item, Kind, Pane, Pick, Screen, Section, Tone};
@@ -221,6 +222,8 @@ pub struct App {
     advance: Option<i64>,
     busy: bool,
     palette: Palette,
+    /// The configured backend, which `H`'s label names.
+    integration: Integration,
     /// Usage events since the loop last wrote them: docs/dev/usage-log.md.
     pub usage: Vec<usage::Event>,
     /// The act begun, written with its outcome once it runs.
@@ -263,6 +266,7 @@ impl App {
             advance: None,
             busy: false,
             palette: Palette::from_env(),
+            integration: Integration::default(),
             usage: Vec::new(),
             acting: None,
         }
@@ -1609,7 +1613,7 @@ impl App {
                     .copied()
                     .collect();
                 next_first(&mut fit, &pick);
-                let mut pairs: Vec<(&str, &str)> = fit.iter().map(|b| (b.key, b.label)).collect();
+                let mut pairs: Vec<(&str, &str)> = fit.iter().map(|b| (b.key, keys::label(b, self.integration))).collect();
                 if matches!(pick, Pick::Run { .. }) {
                     pairs.push(("v", "diff in pager"));
                 }
@@ -1671,7 +1675,7 @@ impl App {
             .copied()
             .collect();
         next_first(&mut fit, &pick);
-        let mut pairs: Vec<(&str, &str)> = fit.iter().map(|b| (b.key, b.label)).collect();
+        let mut pairs: Vec<(&str, &str)> = fit.iter().map(|b| (b.key, keys::label(b, self.integration))).collect();
         pairs.extend([("?", "keys"), ("q", "quit")]);
         hints(p, &pairs)
     }
@@ -1940,10 +1944,10 @@ impl App {
             for b in on.iter().filter(|b| f(b)) {
                 match seen
                     .iter_mut()
-                    .find(|(c, l, _)| *c == b.command && *l == b.label)
+                    .find(|(c, l, _)| *c == b.command && *l == keys::label(b, self.integration))
                 {
                     Some((_, _, keys)) => keys.push(b.key),
-                    None => seen.push((b.command, b.label, vec![b.key])),
+                    None => seen.push((b.command, keys::label(b, self.integration), vec![b.key])),
                 }
             }
             for (_, label, keys) in seen {
@@ -2702,6 +2706,10 @@ fn kept(choices: &api::Choices, filter: Option<&str>) -> Vec<usize> {
 /// Sends a request through the API and gives the app the result. An action is
 /// followed by a reload of the tab, so the view shows what it changed.
 fn execute(store: &Store, app: &mut App, request: Request) {
+    // A setting edited here or elsewhere changes `H`'s label on the next load.
+    if let Ok(c) = api::config(store) {
+        app.integration = c.integration;
+    }
     match request {
         Request::Load(q) => app.loaded(api::query(store, q).map_err(|e| e.to_string())),
         Request::Act(a) => {

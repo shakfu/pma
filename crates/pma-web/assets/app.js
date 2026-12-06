@@ -1017,6 +1017,8 @@ async function act(b, typed = "") {
     const out = await api("/api/act", { tab: S.tab, pane: paneTitle(), act: name, pick, input, project: S.project, tag: S.scope })
       .finally(() => pending.remove());
     if (marked) S.marks = [];
+    // The integration setting, set here or by `pma integrate`, changes `H`'s label.
+    if (["EditSetting", "ResetSetting", "Cli"].includes(name)) S.keys = await api("/api/keys");
     const lines = out.said.concat(out.warnings.map((w) => `Warning: ${w}`));
     toast(lines.length ? lines.join("\n") : `${label(b.label)}: done.`, out.warnings.length ? "warn" : "good");
   } catch (e) {

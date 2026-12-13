@@ -106,6 +106,20 @@ Upgrading from 0.10:
 
 ### Fixed
 
+- Rejecting a clone run deleted ignored files the user already had when the run narrowed `.gitignore`: the change recorded them as new. A reject now refuses when it would delete a file older than the run. It names each such file and offers `pma close`.
+
+- Rejecting a clone run reverted edits the user made in the clone before the agent started or between attempts, such as before a rework: the run's record held them. Each attempt now records what changed in the clone since the last one ended. A reject that would take out such a path refuses and names it. An edit made while the agent runs is still indistinguishable from the agent's.
+
+- A hook or git setting written by verify, which runs the agent's code, went unnoticed: the run reached `ready` and later git calls ran under it. Verify's writes are now checked as the agent's are. A clone run's `git add` and a reject's `git apply` also check first, since both run filters the config names.
+
+- A scan ran `git status` with the clone's `core.fsmonitor` and optional locks. It now runs neither, as dispatch's git calls do. An agent's monitor no longer runs with the user's credentials, and a background scan no longer takes `index.lock` from the user's commit.
+
+- `pma push` asked nothing when a named run was a conflict fix. It then pushed the other runs and refused the fix. Now the fix refuses the whole push before anything is published. `--all-approved` leaves conflict fixes out and says so. `pma close`, `reject` and `merge` refuse an unknown id before acting on any.
+
+- `z` over a tag scope queued `pma run --tag ... -y` with no confirmation, `--push` included. The TUI and web now show the run's `-d` plan first, as a typed `:run` does.
+
+- `pma prune` and `pma lint --fix` could save over a TODO.md edited while the prompt waited. A file that changed since it was read is now skipped with an error.
+
 - `H` read "open in herdr" under every integration. It now names the configured one: "open in rex", "open in minos", or "open pane" with none. The web page re-reads the label after a setting or `:` command changes.
 
 - `D` (`dispatch --push`) pushed 1 of 4 fix-CI runs on 2026-12-06. The other 3 waited in review, and only the job log said so. A CI failure seldom shows in local verify, so the base passed and class B held the run. `--push` also turned off the fix-CI loop, which drops that rule because the pull request's checks decide. Now `--push` on a `ci` task loops and ends at a green pull request. A refused loop leaves the run in review rather than pushing to the default branch. A dispatch that leaves a changed run unpushed exits non-zero, so the TUI and web show a failed job and why. A fix-CI run may now edit `.github/workflows/**`. A round stops only if an edited workflow gives the round's code a secret or a write token, checked in the round's own tree. A green pull request that edited a workflow names it on the run, since those checks may be the ones that passed.

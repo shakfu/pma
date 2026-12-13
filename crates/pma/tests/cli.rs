@@ -1306,6 +1306,24 @@ fn a_conflict_fix_stays_with_its_pull_request() {
     assert_eq!(git_out(&origin, &["rev-parse", "main"]), main);
     assert_eq!(git_out(&alpha, &["diff", "--cached"]), "");
 
+    // Named beside another run, it stops the push before either, unasked.
+    git(&alpha, &["pull", "-q", "--ff-only"], None);
+    env.ok(&["dispatch", "alpha:7"]);
+    env.ok(&["review", "2", "--approve"]);
+    let (out, err, success) = env.run(&["push", "2", "1"]);
+    assert!(
+        !success && format!("{out}{err}").contains("`pma pr 1` updates it"),
+        "{out}{err}"
+    );
+    assert_eq!(git_out(&origin, &["rev-parse", "main"]), main);
+    assert!(env.ok(&["review", "2"]).starts_with("#2 approved"));
+    // `--all-approved` leaves it out of what it asks about.
+    let out = env.ok(&["push", "--all-approved", "-d"]);
+    assert!(
+        out.contains("#2 alpha") && !out.contains("#1 alpha"),
+        "{out}"
+    );
+
     // Rejecting drops the fix alone: the task is held and no attempt charged.
     let out = env.ok(&["review", "1", "--reject", "-y"]);
     assert!(
@@ -1670,6 +1688,114 @@ fn a_run_with_no_record_is_not_reverted() {
     assert!(alpha.join("hello.txt").exists());
     env.ok(&["close", "1", "-y"]);
     assert!(alpha.join("hello.txt").exists());
+}
+
+/// An agent that empties `.gitignore`: files it hid now read as the run's.
+const UNIGNORING_CLAUDE: &str = r#"#!/bin/sh
+echo hi > hello.txt
+: > .gitignore
+echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","total_cost_usd":0.1}'
+"#;
+
+/// A reject deletes no file older than the run, though a narrowed
+/// `.gitignore` puts it in the run's change.
+#[test]
+fn a_reject_keeps_files_a_narrowed_gitignore_exposed() {
+    let s = Scratch::new("rejectignored");
+    let (env, _, alpha) = dispatch_env(&s, &[("claude", UNIGNORING_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    fs::write(alpha.join(".gitignore"), ".env\n").unwrap();
+    git(&alpha, &["add", ".gitignore"], None);
+    git(&alpha, &["commit", "-qm", "ignore .env"], None);
+    let secret = alpha.join(".env");
+    fs::write(&secret, "TOKEN=mine\n").unwrap();
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&secret)
+        .unwrap()
+        .set_modified(an_hour_ago)
+        .unwrap();
+
+    env.ok(&["dispatch", "alpha:5"]);
+    assert!(env.ok(&["review", "1"]).contains(".env"));
+    let (_, err, success) = env.run(&["review", "1", "--reject", "-y"]);
+    assert!(
+        !success && err.contains("older than the run") && err.contains(".env"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "TOKEN=mine\n");
+    assert!(alpha.join("hello.txt").exists());
+    env.ok(&["close", "1", "-y"]);
+    assert!(secret.exists());
+}
+
+/// An edit made in the clone between attempts is the user's: a rework's
+/// record holds it, but a reject refuses to take it out.
+#[test]
+fn a_reject_keeps_edits_made_between_attempts() {
+    let s = Scratch::new("rejectbetween");
+    let (env, _, alpha) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    env.ok(&["dispatch", "alpha:5"]);
+    fs::write(alpha.join("mine.txt"), "mine\n").unwrap();
+    env.ok(&["review", "1", "--rework", "once more"]);
+    assert!(env.ok(&["review", "1"]).contains("mine.txt"));
+
+    let (_, err, success) = env.run(&["review", "1", "--reject", "-y"]);
+    assert!(
+        !success && err.contains("while no agent ran") && err.contains("mine.txt"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(alpha.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(alpha.join("hello.txt").exists());
+
+    // With nothing edited between attempts, a reworked run reverts.
+    env.ok(&["close", "1", "-y"]);
+    fs::remove_file(alpha.join("mine.txt")).unwrap();
+    fs::remove_file(alpha.join("hello.txt")).unwrap();
+    env.ok(&["dispatch", "alpha:5"]);
+    env.ok(&["review", "2", "--rework", "once more"]);
+    env.ok(&["review", "2", "--reject", "-y"]);
+    assert!(!alpha.join("hello.txt").exists());
+}
+
+/// Verify runs the agent's code; a git setting it writes fails the run as
+/// one the agent wrote does.
+#[test]
+fn a_git_setting_added_by_verify_fails_the_run() {
+    let s = Scratch::new("verifygit");
+    let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&[
+        "config",
+        "projects.alpha.verify",
+        "git config filter.y.clean cat && test -f hello.txt",
+    ]);
+    let out = env.ok(&["dispatch", "alpha:5"]);
+    assert!(out.contains("0 ready, 1 failed"), "{out}");
+    let (out, err, _) = env.run(&["review", "1"]);
+    let shown = format!("{out}{err}");
+    assert!(
+        shown.contains("hooks or git settings changed since run #1 was dispatched")
+            && shown.contains("  + config filter.y.clean "),
+        "{shown}"
+    );
+    let (_, err, ok) = env.run(&["dispatch", "alpha:7"]);
+    assert!(!ok && err.contains("and they are still in"), "{err}");
+}
+
+/// An unknown id is refused before any named run is closed.
+#[test]
+fn close_refuses_an_unknown_id_before_closing_any() {
+    let s = Scratch::new("closeunknown");
+    let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["dispatch", "alpha:5"]);
+    let (_, _, success) = env.run(&["close", "1", "999"]);
+    assert!(!success);
+    assert!(env.ok(&["review", "1"]).starts_with("#1 ready"));
 }
 
 /// A herdr server on a socket, speaking the protocol as 0.9.5 does: one

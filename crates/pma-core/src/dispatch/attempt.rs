@@ -181,6 +181,15 @@ pub(super) fn attempt(
                 .map_err(|e| e.to_string())
         })
     });
+    if run.workspace == Workspace::Clone
+        && let Err(e) = note_foreign(home, run)
+    {
+        eprintln!(
+            "warning: #{}: edits made in the clone before this attempt cannot be told \
+             from the agent's: {e}",
+            run.id
+        );
+    }
     let a = attempt_once(home, cfg, workers, run, feedback);
     if let Some(thread) = beside {
         match thread.join() {
@@ -239,10 +248,51 @@ pub(super) fn change_record(home: &Path, run: &Run) -> PathBuf {
         .join("ready.patch")
 }
 
+/// Where an attempt's working tree ended, as a commit; the next attempt
+/// reads what changed since.
+const ENDED: &str = "ended";
+
+/// Paths changed in a clone run while no agent ran, NUL-separated: the
+/// user's, which a reject must not take out.
+pub(super) const FOREIGN: &str = "foreign";
+
+/// Appends to `FOREIGN` what changed since `start` or the last attempt ended.
+fn note_foreign(home: &Path, run: &Run) -> Result<()> {
+    let dir = home.join("runs").join(run.id.to_string());
+    let since = std::fs::read_to_string(dir.join(ENDED))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .or_else(|| run.start.clone());
+    let Some(since) = since else {
+        return Ok(());
+    };
+    unchanged_git(run)?;
+    let now = working_tree_commit(&run.repo)?;
+    let names = git(
+        &run.repo,
+        &["diff", "--name-only", "-z", "--no-renames", &since, &now],
+    )?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    use std::io::Write;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(FOREIGN);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(format!("{names}\0").as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
 fn record_change(home: &Path, run: &Run) -> Result<()> {
     let record = change_record(home, run);
     let _ = std::fs::remove_file(&record);
+    unchanged_git(run)?;
     let tree = working_tree_commit(&run.repo)?;
+    let ended = record.with_file_name(ENDED);
+    std::fs::write(&ended, &tree).map_err(|e| format!("{}: {e}", ended.display()))?;
     let patch = crate::publish::write_patch(home, run, &tree)?;
     // A copy: `change.patch` is what a publish or a reject last wrote, and stays.
     std::fs::copy(&patch, &record).map_err(|e| format!("{}: {e}", record.display()))?;
@@ -675,6 +725,8 @@ fn finish(
         }
     }
     a.verify_ok = run.verify_ok;
+    // Verify ran the agent's code, which may have written hooks or settings.
+    unchanged_git(run).map_err(|e| e.to_string())?;
     // Again after verify, whose writes are in the tree that is shown,
     // approved and published: the gates must read that tree.
     read_change(run);

@@ -272,6 +272,23 @@ fn route(req: &Request, ctx: &Ctx) -> Response {
                     )?;
                     out["question"] = json!(api::confirm_question(store, &action)?);
                 }
+                // A chosen run over a tagged set: its plan, before it is queued.
+                if let Some(input) = b["input"]
+                    .as_str()
+                    .filter(|i| act == Act::Run && !i.is_empty())
+                {
+                    let action = screen::action_scoped(
+                        act,
+                        &pick,
+                        &rows(store, tab, act, &b)?,
+                        input,
+                        screen::in_view(act, tab, b["project"].as_str().unwrap_or("")),
+                        &scope(b["tag"].as_str()).tags,
+                    )?;
+                    if api::needs_plan(&action) {
+                        out["plan"] = json!(api::confirm_question(store, &action)?);
+                    }
+                }
                 let chooses = keys::BINDINGS
                     .iter()
                     .any(|b| b.command == Command::Act(act) && matches!(b.ask, Ask::Choose(_)));

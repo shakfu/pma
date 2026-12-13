@@ -616,9 +616,16 @@ impl<'a> Git<'a> {
         }
     }
 
+    /// No filesystem monitor, as in `dispatch::git`: an agent may have named
+    /// one in the clone's config. No optional locks: a background `status`
+    /// must not hold `index.lock` against the user's own commit.
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(self.dir).args(args);
+        cmd.arg("-C")
+            .arg(self.dir)
+            .args(["-c", "core.fsmonitor=false"])
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0");
         cmd
     }
 
@@ -1438,6 +1445,51 @@ mod tests {
         sh(&dir, &["push", "-q", "origin", "main"]);
         assert_ne!(stamp(&dir), before, "the push went unseen");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A filesystem monitor in the repository's config is not run by a scan:
+    /// an agent may have written it, and a scan has the user's environment.
+    #[test]
+    fn a_scan_runs_no_filesystem_monitor() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pma-fsmonitor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("ran");
+        let monitor = dir.join("monitor.sh");
+        std::fs::write(
+            &monitor,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = dir.join("p");
+        let sh = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        sh(&["init", "-q", "-b", "main", repo.to_str().unwrap()]);
+        std::fs::write(repo.join("TODO.md"), "# TODO\n").unwrap();
+        let at = repo.to_str().unwrap();
+        sh(&[
+            "-C",
+            at,
+            "config",
+            "core.fsmonitor",
+            monitor.to_str().unwrap(),
+        ]);
+        let facts = scan_project("p", &repo, &[], true, false, &[]);
+        assert_eq!(facts.dirty, 1);
+        assert!(!marker.exists(), "the monitor ran");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Against real repositories: an empty one and one with no upstream lose

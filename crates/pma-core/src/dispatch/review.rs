@@ -22,7 +22,11 @@ fn to(run: &Run) -> Result<Option<String>> {
         return Ok(run.reviewed_tree.clone());
     }
     match run.workspace {
-        Workspace::Clone => Ok(Some(working_tree_commit(&run.repo)?)),
+        // `git add` runs the clean filters the clone's config names.
+        Workspace::Clone => {
+            unchanged_git(run)?;
+            Ok(Some(working_tree_commit(&run.repo)?))
+        }
         Workspace::Worktree => {
             wt_git(run, &["add", "--all", "--intent-to-add"])?;
             Ok(None)
@@ -307,6 +311,14 @@ pub fn discard(store: &Store, run: &mut Run, keep: bool, leave_files: bool) -> R
                 )
                 .into());
             }
+            // `git apply` runs the filters the clone's config names.
+            if !keep {
+                unchanged_git(run)?;
+            }
+            let paths = patch_paths(run, &record)?;
+            older_than_run(run, &paths)
+                .and_then(|_| edited_between_attempts(run, &paths))
+                .map_err(|e| format!("{e}\n{close}"))?;
             revert(run, Some(&record))?;
         }
         if leave_files {
@@ -360,6 +372,86 @@ fn keep_patch(run: &Run) -> Option<PathBuf> {
         None => tree(run).ok()?,
     };
     crate::publish::write_patch(&home, run, &to).ok()
+}
+
+/// Every path a patch names, both sides of a rename included.
+fn patch_paths(run: &Run, patch: &Path) -> Result<Vec<String>> {
+    if std::fs::metadata(patch).map_or(0, |m| m.len()) == 0 {
+        return Ok(Vec::new());
+    }
+    // `added\tdeleted\tpath\0`, or for a rename `added\tdeleted\t\0from\0to\0`.
+    let numstat = git(&run.repo, &["apply", "--numstat", "-z", path_arg(patch)?])?;
+    let mut fields = numstat.split('\0');
+    let mut paths = Vec::new();
+    while let Some(f) = fields.next() {
+        match f.splitn(3, '\t').nth(2) {
+            Some("") => paths.extend(fields.by_ref().take(2).map(str::to_string)),
+            Some(p) => paths.push(p.to_string()),
+            None => {}
+        }
+    }
+    Ok(paths)
+}
+
+/// Refuses a reverse patch that touches a path changed while no agent ran:
+/// before the first attempt started, or between attempts.
+fn edited_between_attempts(run: &Run, paths: &[String]) -> Result<()> {
+    let file = crate::store::state_home()?
+        .join("runs")
+        .join(run.id.to_string())
+        .join(FOREIGN);
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok(());
+    };
+    let foreign: std::collections::HashSet<&str> =
+        text.split('\0').filter(|p| !p.is_empty()).collect();
+    let mine: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| foreign.contains(p))
+        .collect();
+    if mine.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "run #{}'s change holds files edited in the clone while no agent ran, so \
+         reverting it would take out your edits:\n  {}",
+        run.id,
+        mine.join("\n  ")
+    )
+    .into())
+}
+
+/// Refuses a reverse patch that would delete a file older than the run. The
+/// patch counts as created any file `.gitignore` hid at `start` and the run
+/// un-ignored, such as a `.env`, though the agent never wrote it.
+fn older_than_run(run: &Run, paths: &[String]) -> Result<()> {
+    let Some(since) = run.dispatched_at else {
+        return Ok(());
+    };
+    let start = from(run);
+    let older: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| git(&run.repo, &["cat-file", "-e", &format!("{start}:{p}")]).is_err())
+        .filter(|p| {
+            std::fs::symlink_metadata(run.repo.join(p))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|t| (t.as_secs() as i64) < since)
+        })
+        .collect();
+    if older.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "run #{}'s change would delete files older than the run, which it did not \
+         write (a `.gitignore` the run narrowed shows them as new):\n  {}",
+        run.id,
+        older.join("\n  ")
+    )
+    .into())
 }
 
 /// Takes a clone run's change out of the working tree: the patch in reverse,

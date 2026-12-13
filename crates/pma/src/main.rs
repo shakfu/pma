@@ -1471,8 +1471,11 @@ fn approve_runs(
             .runs()?
             .into_iter()
             .filter(|r| r.state == RunState::Approved)
+            .filter(|r| target.is_none_or(|t| publish::keeps_pr(r, t).is_none()))
             .collect(),
-        false => ids.iter().filter_map(|id| store.run(*id).ok()).collect(),
+        // An unknown id fails here: the commands act run by run, so one left
+        // to fail later would follow the others, unasked.
+        false => ids.iter().map(|id| store.run(*id)).collect::<Result<_>>()?,
     };
     // A run the command will refuse is refused before anything is asked.
     let refused = target.is_some_and(|t| {
@@ -1849,7 +1852,17 @@ fn rewrite(writes: &[(PathBuf, String, String)], confirm: Confirm, failed: &mut 
         }
     }
     let mut all = true;
-    for (file, _, now) in writes {
+    for (file, was, now) in writes {
+        // The prompt may have waited while an editor or an agent saved.
+        if std::fs::read_to_string(file).ok().as_ref() != Some(was) {
+            println!(
+                "{}: error: changed since it was read; run again",
+                file.display()
+            );
+            *failed = true;
+            all = false;
+            continue;
+        }
         if let Err(err) = todo::save(file, now) {
             println!("{}: error: {err}", file.display());
             *failed = true;
@@ -5060,6 +5073,14 @@ fn run_publish_approving(
     if all {
         runs = store.runs()?;
         runs.retain(|r| r.state == RunState::Approved);
+        // Left out, as `approve_runs` leaves them out of what it asks about.
+        runs.retain(|r| match publish::keeps_pr(r, target) {
+            Some(why) => {
+                println!("#{} {}: skipped: {why}", r.id, r.project);
+                false
+            }
+            None => true,
+        });
         if runs.is_empty() {
             println!("no approved runs");
             return Ok(());
@@ -5080,6 +5101,10 @@ fn run_publish_approving(
                 target.name()
             )
             .into());
+        }
+        // Refused before any run is published, as `approve_runs` assumes.
+        if let Some(why) = publish::keeps_pr(&run, target) {
+            return Err(why.into());
         }
         if !runs.iter().any(|r: &store::Run| r.id == run.id) {
             runs.push(run);
@@ -5719,6 +5744,39 @@ fn render(view: View) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file saved since it was read keeps that save.
+    #[test]
+    fn rewrite_skips_a_file_changed_since_it_was_read() {
+        let dir = std::env::temp_dir().join(format!("pma-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stale, fresh) = (dir.join("stale.md"), dir.join("fresh.md"));
+        std::fs::write(&stale, "saved since\n").unwrap();
+        std::fs::write(&fresh, "read\n").unwrap();
+        let writes = vec![
+            (
+                stale.clone(),
+                "read\n".to_string(),
+                "rewritten\n".to_string(),
+            ),
+            (
+                fresh.clone(),
+                "read\n".to_string(),
+                "rewritten\n".to_string(),
+            ),
+        ];
+        let mut failed = false;
+        let yes = Confirm {
+            yes: true,
+            dry_run: false,
+        };
+        assert!(!rewrite(&writes, yes, &mut failed));
+        assert!(failed);
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), "saved since\n");
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "rewritten\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn pick(project: &str, key: &str) -> dispatch::Pick {
         dispatch::Pick {

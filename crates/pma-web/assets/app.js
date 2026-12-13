@@ -1013,6 +1013,22 @@ async function act(b, typed = "") {
         input = got;
       }
     }
+    // A run over a tagged set is queued with --yes: its plan is shown first.
+    if (name === "Run" && input) {
+      const planned = await api("/api/ask", { tab: S.tab, act: name, pick, input, project: S.project, tag: S.scope });
+      if (planned.plan) {
+        const [head, ...plan] = planned.plan.split("\n");
+        const text = plan.join("\n").trim();
+        const yes = await dialog({
+          title: label(head),
+          text: text ? el("pre", { class: "log" }, text) : undefined,
+          ok: label(b.label),
+          okClass: "danger",
+          cancel: true,
+        });
+        if (!yes) return;
+      }
+    }
     const pending = toast(`${label(b.label)}...`, "accent");
     const out = await api("/api/act", { tab: S.tab, pane: paneTitle(), act: name, pick, input, project: S.project, tag: S.scope })
       .finally(() => pending.remove());

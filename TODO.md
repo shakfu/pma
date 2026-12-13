@@ -42,6 +42,46 @@
 
 ## Medium
 
+- [ ] One entry point for git in pma-core Five review findings (H2, H3, H8, M1, M2) were call sites that skipped the opt-in guard in `crates/pma-core/src/dispatch/git.rs`. A `SafeGit` type carrying the run's snapshot, with a test that fails on a raw `Command::new("git")` outside it, makes the guard the only path. (review 2026-12-13)
+
+- [ ] Check in a browser that a tagged `z` run shows its plan #manual In `pma web`, scope to a tag, open no project, press `z`, choose a run with push: a dialog with the `-d` plan must come before anything is queued. Covered by a TUI test only. (review 2026-12-13 H6)
+
+- [ ] Snapshot git's transport settings for the hook guard `runs_or_redirects` (`crates/pma-core/src/dispatch/git.rs:237`) omits `http.proxy`, `http.sslVerify`, `http.<url>.*` and `remote.*.proxy`, so an agent's local proxy setting routes pma's next fetch or push, credentials included. Global and XDG git config are not snapshotted either. (review 2026-12-13 M1)
+
+- [ ] `settle_interactive` lifts a git-settings hold Its `by_tree` loop (`crates/pma-core/src/publish.rs:1061`) clears `run.error` without `clone_held`, removing the `GIT_CHANGED` hold while the changed config is still in the clone. Skip runs whose error holds `GIT_CHANGED`. (review 2026-12-13 M2)
+
+- [ ] fix-CI exposure check misses `contents:  write` with extra whitespace `exposure` (`crates/pma-core/src/ci_loop.rs:368`) matches the literal `": write"`; two spaces or a tab pass. Normalise whitespace after `:`. (review 2026-12-13 M3)
+
+- [ ] fix-CI exposure check fails open when `on:` does not parse An anchor, an alias or an indented `on:` yields no events (`crates/pma-core/src/ci_loop.rs:124-160`), so exposure is never examined. Treat no parsed events in a changed workflow as reached. (review 2026-12-13 M4)
+
+- [ ] fix-CI loop gate reads workflows from the clone's working tree `refused` (`crates/pma-core/src/ci_loop.rs:32`) scans the checkout, which may be stale or on another branch, not what the pull request runs. Read them with `git show <base>:.github/workflows/...`. (review 2026-12-13 M5)
+
+- [ ] Strip more token variables from the agent's environment `restrict` (`crates/pma-core/src/agent.rs:25-32`) misses `HOMEBREW_GITHUB_API_TOKEN`, `GITHUB_PAT`, `GITLAB_TOKEN`, `GL_TOKEN` and `CI_JOB_TOKEN`; the GitHub API writes contents without `git push`. Strip `*_TOKEN` and `*_PAT` by pattern, with an allowlist for model-provider keys. (review 2026-12-13 M6)
+
+- [ ] Multiplexer sockets fall back to their defaults `restrict` unsets tmux, zellij, screen, WezTerm and `hc` variables (`crates/pma-core/src/agent.rs:33-57`), and each tool then finds its default socket. README.md:60 says the sockets are removed. Point each at a nonexistent path where the tool allows it, or narrow the README claim. Inferred from each tool's lookup, not run. (review 2026-12-13 M7)
+
+- [ ] `settings.toml` writes drop its mode and replace a symlink `write` (`crates/pma-core/src/settings.rs:342-346`) renames a default-mode temp file over the path: a `chmod 600` is undone and a dotfiles symlink becomes a plain file. Agent `env` may hold API keys. Do what `todo::save` does: resolve the symlink, copy the mode, fsync. (review 2026-12-13 M8)
+
+- [ ] herdr take-over types worker `env` values into the person's shell `take_over` (`crates/pma-core/src/herdr.rs:184-201`) types `KEY='value' prog ...`, so keys land in shell history and a tab in the prompt triggers completion. Write a 0700 script and type `sh '<path>'`, as `run_in` does. (review 2026-12-13 M9)
+
+- [ ] `Store::open` sets `journal_mode` before `busy_timeout` An open that meets another process's commit fails at once (`crates/pma-core/src/store/mod.rs:106-111`); the TUI refresh thread then stops for the session without a word. Set `busy_timeout` first. (review 2026-12-13 M10)
+
+- [ ] Concurrent opens after an upgrade can each run a migration `user_version` is read outside a DEFERRED transaction (`crates/pma-core/src/store/migrations.rs:779,839`); losers fail on "duplicate column". `BEGIN IMMEDIATE` and re-read the version inside. (review 2026-12-13 M11)
+
+- [ ] A failed `migrate_settings` is never retried `user_version` commits before it runs (`crates/pma-core/src/store/migrations.rs:868,885`), so its `settings.toml` conversions are skipped for good. Keep a separate settings-migration version, advanced on success. (review 2026-12-13 M12)
+
+- [ ] `sync` can leave orphan issues `gh issue create` runs before the line is re-validated (`crates/pma-core/src/sync.rs:308-327`), and sync takes no lock (`crates/pma/src/main.rs:5133`). An edit during the prompt or two syncs at once open issues nothing links, and `Untriaged` skips one's own. Re-validate before create; take `sync.lock`. (review 2026-12-13 M13)
+
+- [ ] `sync` acts on repositories the user cannot write It uses any `owner/name` from origin (`crates/pma/src/main.rs:5164`), so a third-party clone gets labels and issues. `scripts/add_todo.py` refuses forks; sync does not. Require `viewerPermission` WRITE or ADMIN. (review 2026-12-13 M14)
+
+- [ ] A mark rebinds to another task after a rescan Marks and picks are `project:line` (`crates/pma-tui/src/tui.rs:2675`, `crates/pma-core/src/screen.rs:490`); the confirmation shows only `proj:12`. Carry the item key or text in `Pick::Task` and show the text in the question. (review 2026-12-13 M16)
+
+- [ ] The selection is kept by row index across refreshes `refilter` (`crates/pma-tui/src/tui.rs:409-418`) keeps the index; `I`, `s`, `v` and `T` act unconfirmed on whatever row moved under the cursor. Re-select by pick identity first. (review 2026-12-13 M17)
+
+- [ ] TUI `f` prunes without the CLI's uncommitted-text check `f` (`crates/pma-core/src/keys.rs:653`, `crates/pma-core/src/api.rs:2195`) saves without confirmation or `committed()`. Move that check into `api` and confirm when it trips. (review 2026-12-13 M18)
+
+- [ ] `z` and `S` off the project tab use the last project opened `in_view` (`crates/pma-core/src/screen.rs:2494`) falls back to it when the row names none; `Back` (`crates/pma-tui/src/tui.rs:1067`) does not clear it. Pass the project only on `Tab::Project`. (review 2026-12-13 M19)
+
 - [ ] Retest live updates in the web after the blank-page fix #manual The event stream existed but was never opened (see High). Many of the out-of-sync views reported on 2026-10-27 likely came from that. Retest before building more.
 
 - [ ] Show a hint of a workflow's state machine when it is selected in `z` The server would send a short form of the graph with each choice.
@@ -75,6 +115,40 @@
 - [ ] Calibrate bundles after 10 bundled runs #manual A bundle runs under one task's `agent_budget` ($1.00) and `timeout` (30 min), holds at most 8 items (`dispatch::BUNDLE_MAX`), and a failure uses an attempt of the bundle, not of each item. All four are defaults no run has tested (`docs/dev/bundled-dispatch.md`, "Defaulted, open"). For each bundled run record cost, time, items, items dropped at approval, and whether one item's failure failed the run. Then decide whether budget and timeout scale with item count. If most bundles end with items dropped, reconsider one commit per item, which the one-diff limit rules out today.
 
 ## Low
+
+- [ ] Clone reject reverts before its state compare-and-swap A stage from another front end in between leaves the index holding a change the tree lacks (`crates/pma-core/src/dispatch/review.rs`). Inferred. (review 2026-12-13 L1)
+
+- [ ] A clone run on a detached `HEAD` pushes to `refs/heads/HEAD` `default_branch` is `rev-parse --abbrev-ref HEAD` (`crates/pma-core/src/dispatch/prepare.rs:50`). Refuse the dispatch. (review 2026-12-13 L2)
+
+- [ ] Closing marked runs ignores state changes since marking `CloseRuns` passes `seen: None` (`crates/pma-core/src/api.rs:1818`). (review 2026-12-13 L3)
+
+- [ ] `run_in` leaks the pane on a late failure A failed `guard` or `type_line` returns without `stop` or `close` (`crates/pma-core/src/herdr.rs:594`). (review 2026-12-13 L4)
+
+- [ ] Timeout cleanup misses `setsid` descendants Only the process group is killed (`crates/pma-core/src/agent.rs:142`). Inferred. (review 2026-12-13 L5)
+
+- [ ] `pma job stop` may signal a reused pid After a reboot the stored pid is not checked to be pma (`crates/pma-core/src/jobs.rs:378`). (review 2026-12-13 L6)
+
+- [ ] Name `/proc/<pid>/environ` in README's credential caveats On Linux an agent can read pma's own environment (`crates/pma-core/src/agent.rs:15`). Inferred. (review 2026-12-13 L7)
+
+- [ ] Herdr.app and Rex headless runs start under `$SHELL -lic` An rc that `exec`s tmux or reads stdin hangs the run (`crates/pma-core/src/herdr_app.rs:141`). Inferred. (review 2026-12-13 L8)
+
+- [ ] A Rex window title starting with `-` is read as an option `crates/pma-core/src/rex.rs:153`. Inferred. (review 2026-12-13 L9)
+
+- [ ] `todo::insert` writes `\n` into CRLF files `crates/pma-core/src/todo.rs:893`. Copy the neighbouring line's ending. (review 2026-12-13 L10)
+
+- [ ] Scan's stamp ignores a `.git` file Linked worktrees and submodules never trigger a refresh (`crates/pma-core/src/scan.rs:125`). Resolve the git dir first. (review 2026-12-13 L11)
+
+- [ ] `scripts/*.py` run a bare `git push` Under `push.default=matching` other branches are published too. Push `HEAD:<branch>`. (review 2026-12-13 L12)
+
+- [ ] `pma web` has no whole-request deadline or connection cap A local client can hold threads; the header scan is quadratic (`crates/pma-web/src/http.rs`). (review 2026-12-13 L13)
+
+- [ ] The web page drops its token when `/session` fails `crates/pma-web/assets/app.js:1422` strips the hash without checking the response. (review 2026-12-13 L14)
+
+- [ ] Wrong comment on ratatui's panic hook `crates/pma-tui/src/tui.rs:2843`: 0.30.2's `try_init` installs one; hooks stack after each pager return. (review 2026-12-13 L15)
+
+- [ ] The web launch token is reusable and in browser argv `crates/pma-web/src/lib.rs:96,174,821`. Low for a single-user tool; README's "one-time" is inaccurate. Invalidate it on first `/session`. (review 2026-12-13 L16)
+
+- [ ] The web session cookie is the token Cookies are not port-isolated (RFC 6265 section 8.5), so any 127.0.0.1 server receives it (`crates/pma-web/src/lib.rs:182`). Low for a single-user tool. (review 2026-12-13 L17)
 
 - [ ] Agent logs are re-read whole on every 2 s refresh `watch::agents` reads and parses each running agent's `stream-json` log in the TUI, the web server and its event thread (`crates/pma-core/src/watch.rs`). Read the tail for the last tool and text, and cache the tool count by file offset. (REVIEW.md U7, 2026-11-01)
 

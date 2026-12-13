@@ -629,7 +629,10 @@ impl App {
                 self.mode = Mode::Normal;
                 return match key {
                     "y" => {
-                        if matches!(action, Action::Dispatch { .. } | Action::CloseRuns { .. }) {
+                        if matches!(
+                            action,
+                            Action::Dispatch { .. } | Action::CloseRuns { .. } | Action::Run { .. }
+                        ) {
                             self.marks.clear();
                         }
                         Some(Request::Act(action))
@@ -1371,6 +1374,7 @@ impl App {
         ) {
             // Typed is not confirmed: the plan is shown first.
             Ok(a @ Action::Cli { .. }) => Some(Request::Confirm { action: a }),
+            Ok(a) if api::needs_plan(&a) => Some(Request::Confirm { action: a }),
             Ok(a) => {
                 if matches!(a, Action::Run { .. }) {
                     self.marks.clear();
@@ -3854,6 +3858,55 @@ mod tests {
             })),
             "`hstory` mended to `history` mid-line"
         );
+    }
+
+    /// `z` over the scope's tags queues a run with `--yes`, so its plan is
+    /// asked for first, as a typed `:run` is; one over a project is not.
+    #[test]
+    fn a_tagged_run_is_confirmed_with_its_plan() {
+        let mut app = App::new();
+        app.tab = Tab::Inbox;
+        app.scope = vec!["work".into()];
+        let choices = api::Choices {
+            options: vec![pma_core::catalog::Choice {
+                name: "fix-ci".into(),
+                reads: "project".into(),
+                about: "Fix failing CI".into(),
+            }],
+            flags: vec![api::Flag {
+                key: "p",
+                arg: "--push",
+                label: "push when clean",
+            }],
+        };
+        assert!(matches!(app.key("z"), Some(Request::Choose { .. })));
+        app.offered(
+            Choosing::Act(Act::Run),
+            Pick::Nothing,
+            "run",
+            Ok(choices.clone()),
+        );
+        app.key("p");
+        let asked = app.key("Enter");
+        let Some(Request::Confirm { action }) = asked.clone() else {
+            panic!("{asked:?}");
+        };
+        assert!(
+            matches!(&action, Action::Run { tags, push: true, .. } if tags == &["work".to_string()]),
+            "{action:?}"
+        );
+        app.confirming(action.clone(), "queue `pma run fix-ci --tag=work`?".into());
+        assert_eq!(app.key("y"), Some(Request::Act(action)));
+
+        app.mode = Mode::Normal;
+        app.tab = Tab::Project;
+        app.project = "spore".into();
+        app.key("z");
+        app.offered(Choosing::Act(Act::Run), Pick::Nothing, "run", Ok(choices));
+        assert!(matches!(
+            app.key("Enter"),
+            Some(Request::Act(Action::Run { .. }))
+        ));
     }
 
     /// A `pma` command on the `:` line is confirmed, then queued; `help`

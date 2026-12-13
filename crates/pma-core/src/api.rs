@@ -2483,11 +2483,19 @@ fn project_of(a: &Action) -> Option<String> {
     }
 }
 
+/// Whether `action` runs over a tagged set, which its job queues with
+/// `--yes`: a front end shows the plan first, as the CLI would.
+pub fn needs_plan(action: &Action) -> bool {
+    matches!(action, Action::Run { tags, .. } if !tags.is_empty())
+}
+
 /// What a front end asks before it queues `action`. For a `pma` command
 /// with `-d`, its plan follows: `pma <args> -d` in the job's context.
 pub fn confirm_question(store: &Store, action: &Action) -> Result<String> {
-    let Action::Cli { args, project } = action else {
-        return Err("only a `pma` command has a plan".into());
+    let (args, project) = match action {
+        Action::Cli { args, project } => (args.clone(), project.clone()),
+        a if needs_plan(a) => (command_line(a).ok_or("no command line")?, None),
+        _ => return Err("only a `pma` command has a plan".into()),
     };
     let line = args.join(" ");
     let mut question = format!("queue `pma {line}` as a job?");
@@ -2497,7 +2505,7 @@ pub fn confirm_question(store: &Store, action: &Action) -> Result<String> {
     {
         return Ok(question);
     }
-    let cwd = match project {
+    let cwd = match &project {
         Some(p) => store.project(p)?.map(|r| r.path).unwrap_or(outside()?),
         None => outside()?,
     };

@@ -15,9 +15,11 @@ pub(super) fn tracked_files(worktree: &Path) -> i64 {
 ///
 /// With `sandbox`, writes are confined to the worktree, the temp directory and
 /// the toolchain caches, so a build file the agent edited cannot write
-/// elsewhere on the host. Reads and the network stay open. Nothing under the
-/// repository's `.git` is granted: a deleted object loses history nothing can
-/// rebuild. A sandbox that cannot start is an error, not an unconfined run.
+/// elsewhere on the host. Reads and the network stay open. A worktree's git
+/// directory is outside it, so nothing under the repository's `.git` is
+/// granted: a deleted object loses history nothing can rebuild. A clone holds
+/// its `.git`, so a sandboxed clone run verifies in a `verify_tree`. A
+/// sandbox that cannot start is an error, not an unconfined run.
 pub fn verify_once(
     command: &str,
     worktree: &Path,
@@ -35,6 +37,54 @@ pub fn verify_once(
     };
     let f = agent::run_limited(cmd, policy.as_ref(), log, timeout)?;
     Ok((f.success, f.seconds))
+}
+
+/// A worktree of `repo` at `at`, for verify outside the run's own tree:
+/// `side` is `base`, for a base measured beside an agent or a sandboxed clone
+/// run's, or `head`, for a sandboxed clone run's change. Kept between runs,
+/// with its ignored files, so a build there is not cold each time; the
+/// project's lock keeps it to one run.
+pub(super) fn verify_tree(
+    home: &Path,
+    project: &str,
+    side: &str,
+    repo: &Path,
+    at: &str,
+) -> Result<PathBuf> {
+    let tree = home.join("verify-trees").join(format!("{project}.{side}"));
+    // Verify wrote in it, and its `.git` could now name a program for the
+    // checkout below to run.
+    if tree.exists() && own_gitdir_in(repo, &tree).is_err() {
+        std::fs::remove_dir_all(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
+    }
+    if tree.join(".git").exists() {
+        // The tree last held a change no person may have read, whose
+        // tracked files a hook could run.
+        git(
+            &tree,
+            &unhooked(&["checkout", "--quiet", "--detach", "--force", at]),
+        )?;
+        git(&tree, &unhooked(&["clean", "-fdq"]))?;
+    } else {
+        if let Some(parent) = tree.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        // A directory git lost track of is not reused.
+        let _ = git(repo, &["worktree", "prune"]);
+        git(
+            repo,
+            &unhooked(&[
+                "worktree",
+                "add",
+                "--detach",
+                "--force",
+                "--quiet",
+                path_arg(&tree)?,
+                at,
+            ]),
+        )?;
+    }
+    Ok(tree)
 }
 
 /// The verify sandbox for `worktree`, checked by running one confined command.

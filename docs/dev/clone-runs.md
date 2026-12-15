@@ -15,7 +15,7 @@ The agent edits the clone, from the working tree as it is. Nothing is staged, co
 | `base` | `HEAD` | fetched default branch, or the working tree with `--local` |
 | `start` | a commit of the working tree, untracked files included | none |
 | the diff | `start` against a commit of the working tree, built in a temporary index | base against the worktree |
-| verify | in the clone | in the worktree |
+| verify | in the clone; with `sandbox on`, in `verify-trees/<project>.base` and `.head`, worktrees of `start` and of the working tree, since the sandbox grants all under its root and the clone holds `.git` | in the worktree |
 | reject | `git apply --reverse` of the patch, working tree only | the worktree is removed |
 | stage | `git apply --cached` of the patch, then the task tick in the file and the index | `git apply --index` in the clone |
 | at a time | one per project; a second is refused until the first is decided | any number |

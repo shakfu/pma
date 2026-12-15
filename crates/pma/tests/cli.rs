@@ -7629,6 +7629,30 @@ fn verify_cannot_write_outside_its_worktree() {
     fs::remove_file(&outside).unwrap();
 }
 
+/// A sandboxed clone run verifies a copy, a worktree whose `.git` is a file
+/// and whose git directory is outside the sandbox's root, which a clone's is
+/// not. The copy holds the agent's change, untracked files included. This
+/// scratch is under the temp directory, which the sandbox grants, so the test
+/// shows where verify ran, not the sandbox's refusal.
+#[test]
+fn a_sandboxed_clone_run_cannot_write_its_git_dir() {
+    let s = Scratch::new("clone-sandbox");
+    let (env, _, alpha) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    env.ok(&["config", "projects.alpha.sandbox", "on"]);
+    let verify = "test -f hello.txt; ok=$?; \
+                  echo x > .git/pwned; exit $ok";
+    env.ok(&["config", "projects.alpha.verify", verify]);
+
+    env.ok(&["dispatch", "alpha:5"]);
+    let detail = env.ok(&["review", "1"]);
+    assert!(detail.contains("base FAILED, head passed"), "{detail}");
+    assert!(
+        !alpha.join(".git/pwned").exists(),
+        "verify wrote the clone's .git"
+    );
+}
+
 /// A stand-in for `claude -p` that plays a workflow's agent nodes. `Review`
 /// writes the findings listed in `$PMA_HOME/../findings`, one title per
 /// line; `Confirm` keeps each unit it reads with a `reason`, and fails when

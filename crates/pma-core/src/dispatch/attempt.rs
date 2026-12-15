@@ -172,7 +172,7 @@ pub(super) fn attempt(
         let (project, repo) = (run.project.clone(), run.repo.clone());
         let at = run.start.clone().unwrap_or_else(|| run.base.clone());
         std::thread::spawn(move || {
-            let measured = base_tree(&home, &project, &repo, &at).and_then(|tree| {
+            let measured = verify_tree(&home, &project, "base", &repo, &at).and_then(|tree| {
                 let store = Store::open_default()?;
                 measure_base(&store, &home, &cfg, &project, &at, &command, &tree)
             });
@@ -199,36 +199,6 @@ pub(super) fn attempt(
         eprintln!("warning: #{}: its change was not recorded: {e}", run.id);
     }
     a
-}
-
-/// A checkout of `at` for measuring a base beside an agent. Kept between runs,
-/// with its ignored files, so a build there is not cold each time; the project's
-/// lock keeps it to one run.
-fn base_tree(home: &Path, project: &str, repo: &Path, at: &str) -> Result<PathBuf> {
-    let tree = home.join("verify-trees").join(format!("{project}.base"));
-    if tree.join(".git").exists() {
-        git(&tree, &["checkout", "--quiet", "--detach", "--force", at])?;
-        git(&tree, &["clean", "-fdq"])?;
-    } else {
-        if let Some(parent) = tree.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        // A directory git lost track of is not reused.
-        let _ = git(repo, &["worktree", "prune"]);
-        git(
-            repo,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                "--force",
-                "--quiet",
-                path_arg(&tree)?,
-                at,
-            ],
-        )?;
-    }
-    Ok(tree)
 }
 
 /// Where a clone run's change is kept, as a patch: a file rather than a commit,
@@ -295,6 +265,7 @@ fn attempt_once(
 
 /// What the steps of one attempt share.
 struct Session<'a> {
+    home: &'a Path,
     cfg: &'a Config,
     worker: &'a Worker,
     /// The run's log directory.
@@ -345,6 +316,7 @@ fn attempt_steps(
         cfg,
         worker,
         logs,
+        home,
         agent_env: home.join("agent-env"),
         n,
         timeout: Duration::from_secs(cfg.timeout as u64 * 60),
@@ -661,7 +633,21 @@ fn finish(
     if let Some(v) = &run.verify {
         let sandbox = s.cfg.project(&run.project).sandbox;
         let vlog = s.log("verify");
-        match verify_once(v, &run.worktree, sandbox, &s.agent_env, &vlog, s.timeout) {
+        // A sandbox cannot keep a clone's `.git` from verify, being under the
+        // root it grants, so a sandboxed clone run verifies a copy.
+        let copy = (sandbox && run.workspace == Workspace::Clone)
+            .then(|| {
+                let at = working_tree_commit(&run.repo)?;
+                verify_tree(s.home, &run.project, "head", &run.repo, &at)
+            })
+            .transpose();
+        let ran = copy
+            .map_err(|e| std::io::Error::other(e.to_string()))
+            .and_then(|copy| {
+                let dir = copy.as_deref().unwrap_or(&run.worktree);
+                verify_once(v, dir, sandbox, &s.agent_env, &vlog, s.timeout)
+            });
+        match ran {
             Ok((ok, seconds)) => {
                 a.seconds = Some(a.seconds.unwrap_or(0) + seconds);
                 run.seconds = Some(run.seconds.unwrap_or(0) + seconds);

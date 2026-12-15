@@ -161,7 +161,12 @@ pub fn clone_held(runs: &[Run], repo: &Path) -> Result<()> {
 /// Refuses a worktree whose `.git` is not a file naming this worktree's
 /// entry under the clone's `worktrees/`.
 pub fn own_gitdir(run: &Run) -> Result<()> {
-    let dot_git = run.worktree.join(".git");
+    own_gitdir_in(&run.repo, &run.worktree)
+}
+
+/// `own_gitdir` for `worktree`, a worktree of the clone `repo`.
+pub(super) fn own_gitdir_in(repo: &Path, worktree: &Path) -> Result<()> {
+    let dot_git = worktree.join(".git");
     let replaced = || -> Box<dyn std::error::Error> {
         format!(
             "{} is not the file `git worktree add` wrote; the run's worktree was \
@@ -178,7 +183,7 @@ pub fn own_gitdir(run: &Run) -> Result<()> {
         .and_then(|p| p.canonicalize().ok())
         .ok_or_else(replaced)?;
     let common = git(
-        &run.repo,
+        repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
     let expected = Path::new(&common)

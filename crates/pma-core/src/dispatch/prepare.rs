@@ -307,6 +307,11 @@ fn base_check(
     let project = &run.project;
     let at = run.start.as_deref().unwrap_or(&run.base);
     let sandbox = cfg.project(project).sandbox;
+    // As `finish` verifies the head: a sandbox cannot keep a clone's `.git`.
+    let dir = || match sandbox && run.workspace == Workspace::Clone {
+        true => verify_tree(home, project, "base", &run.repo, at),
+        false => Ok(run.worktree.clone()),
+    };
     match (
         cfg.verify_base_alongside,
         store.verify_base(project, at, v, cfg.timeout, sandbox)?,
@@ -324,9 +329,9 @@ fn base_check(
                 cfg.timeout,
                 base_log(home, project, at).display()
             );
-            base_verify(store, home, cfg, project, at, v, &run.worktree)
+            base_verify(store, home, cfg, project, at, v, &dir()?)
         }
-        _ => base_verify(store, home, cfg, project, at, v, &run.worktree),
+        _ => base_verify(store, home, cfg, project, at, v, &dir()?),
     }
 }
 

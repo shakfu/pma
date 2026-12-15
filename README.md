@@ -61,7 +61,7 @@ pma push 1                     # commit and push it; or `pma pr 1` after --appro
 
 - `claude` runs with `--permission-mode auto`: a [classifier](https://code.claude.com/docs/en/permission-modes) reviews each action, and nothing stops to ask. A model or organization without auto mode starts in Manual, where `-p` denies what needs approval. `pma agent set claude args` changes it. A refused action does not stop a run, so `pma review` lists what the agent was denied, and such a run is not clean: `b` and `--push` leave it for you to read.
 
-- With `pma config projects.<name>.sandbox on`, that test command runs able to write only to the worktree, the temp directories and the toolchain caches: Landlock on Linux 6.2 and later, Seatbelt on macOS. Reads and the network stay open. Off by default: a suite that writes elsewhere fails under it for no fault of the agent's.
+- With `pma config projects.<name>.sandbox on`, that test command runs able to write only to the worktree, the temp directories and the toolchain caches: Landlock on Linux 6.2 and later, Seatbelt on macOS. A clone run then verifies in a worktree of the clone's working tree, as a clone holds `.git`; files the check writes do not join the change, and gitignored files the clone holds are not there. Reads and the network stay open. Off by default: a suite that writes elsewhere fails under it for no fault of the agent's.
 
 - A hook, or a git setting that runs a program or changes where a fetch or push goes, added to the repository or to your global git config during a run fails the run. `pma` then runs no git in that repository, or in any repository for a global setting, until it is restored, or until `pma review <id> --reject --keep-git-changes` accepts it as yours.
 

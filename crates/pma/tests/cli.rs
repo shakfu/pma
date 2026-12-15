@@ -898,6 +898,24 @@ fn push_approves_and_pushes_clean_runs() {
     assert!(env.ok(&["review"]).contains("#2  ready"));
 }
 
+/// `-d` changes nothing in a job either: the runner sets `PMA_JOB`, which
+/// skips the question, not the preview.
+#[test]
+fn a_previewed_job_acts_on_nothing() {
+    let s = Scratch::new("jobdry");
+    let (env, origin, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["dispatch", "alpha:5"]);
+    env.ok(&["review", "1", "--approve"]);
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    for args in [["push", "1", "-d"], ["close", "1", "-d"]] {
+        let out = env.command(&args).env("PMA_JOB", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("dry run"), "{said}");
+    }
+    assert_eq!(git_out(&origin, &["rev-parse", "main"]), main);
+    assert!(env.ok(&["review", "1"]).starts_with("#1 approved"));
+}
+
 #[test]
 fn dispatch_review_rework_and_push() {
     let s = Scratch::new("stage3");

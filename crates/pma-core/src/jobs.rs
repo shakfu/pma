@@ -18,7 +18,7 @@ use crate::store::{self, Job, Result, Session, Store};
 const RUNNER_LOCK: &str = "runner.lock";
 
 /// Set by the runner on the `pma` it starts for a job.
-const JOB_VAR: &str = "PMA_JOB";
+pub const JOB_VAR: &str = "PMA_JOB";
 
 /// The job this process runs for, if a runner started it.
 pub fn current() -> Option<i64> {

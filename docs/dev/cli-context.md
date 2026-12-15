@@ -43,12 +43,12 @@ A command that takes one project (`shell`, `project show`, `project tier`, `deps
 
 - No flag: print the plan, ask `[y/N]`.
 - `-y/--yes`: act without asking.
-- `-d/--dry-run`: print the plan and stop. `-n` was taken: it is `--count` on `stale`, `dispatch` and others.
+- `-d/--dry-run`: print the plan and stop, in a job too. `-n` was taken: it is `--count` on `stale`, `dispatch` and others.
 - No terminal and no `-y`: refuse. A job counts as approved: whoever queued it confirmed, in a front end's dialog or with `-y`.
 
 `--apply` is gone. Default-to-act over default-to-preview: the common case is one command, and a prompt over every act trains a reflexive `y`. `prune` needs no prompt because git restores what it removes, except text that was never committed; that case asks.
 
-`PMA_JOB` is removed from an agent's environment, so an agent a job starts is not taken as approved. `PMA_PROJECT` is removed from agents, the job runner, and the help and plan processes a front end starts: a job's context is its directory.
+`PMA_JOB` is removed from an agent's environment and from a front end's plan process, so neither is taken as approved. `PMA_PROJECT` is removed from agents, the job runner, and the help and plan processes a front end starts: a job's context is its directory.
 
 ## Front ends
 

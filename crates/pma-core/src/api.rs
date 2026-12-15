@@ -2513,6 +2513,8 @@ pub fn confirm_question(store: &Store, action: &Action) -> Result<String> {
         .arg("-d")
         .current_dir(cwd)
         .env_remove(crate::context::VAR)
+        // A job's `-d` would otherwise act.
+        .env_remove(crate::jobs::JOB_VAR)
         .stdin(std::process::Stdio::null())
         .output()?;
     let plan = String::from_utf8_lossy(&out.stdout);

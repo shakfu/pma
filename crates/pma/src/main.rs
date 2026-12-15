@@ -1462,7 +1462,8 @@ fn approve_runs(
     target: Option<publish::Target>,
     confirm: Confirm,
 ) -> Result<bool> {
-    if confirm.yes || jobs::current().is_some() {
+    // `-d` first: a job is approved, but a previewed one still acts on nothing.
+    if !confirm.dry_run && (confirm.yes || jobs::current().is_some()) {
         return Ok(true);
     }
     let store = Store::open_default()?;

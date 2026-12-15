@@ -2207,7 +2207,8 @@ pub fn act(store: &Store, a: Action) -> Result<Outcome> {
             if removals == 0 {
                 return Ok(Outcome::said("nothing to prune"));
             }
-            todo::save(&file, &pruned.text).map_err(|e| format!("{}: {e}", file.display()))?;
+            todo::replace(&file, &text, &pruned.text)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
             Outcome::said(format!(
                 "{removals} removals made in {}; the edit is uncommitted",
                 file.display()
@@ -2224,7 +2225,8 @@ pub fn act(store: &Store, a: Action) -> Result<Outcome> {
             if fixed.fixes.is_empty() {
                 return Ok(Outcome::said("nothing to fix"));
             }
-            todo::save(&file, &fixed.text).map_err(|e| format!("{}: {e}", file.display()))?;
+            todo::replace(&file, &text, &fixed.text)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
             Outcome::said(format!(
                 "{} lines rewritten in {}; the edit is uncommitted",
                 fixed.fixes.len(),

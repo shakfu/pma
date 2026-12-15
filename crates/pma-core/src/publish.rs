@@ -333,7 +333,7 @@ fn stage_in_clone(home: &std::path::Path, run: &mut Run, tree: &str) -> Result<S
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(edited) = ticked(run, &text) {
-            todo::save(&path, &edited).map_err(|e| format!("{}: {e}", path.display()))?;
+            todo::replace(&path, &text, &edited).map_err(|e| format!("{}: {e}", path.display()))?;
             git(&run.repo, &["add", "--", "TODO.md"])?;
         }
     }
@@ -1050,7 +1050,7 @@ fn tick_in_clone(run: &Run) -> Result<Option<String>> {
     let Some(edited) = ticked(run, &text) else {
         return Ok(None);
     };
-    todo::save(&path, &edited).map_err(|e| format!("{}: {e}", path.display()))?;
+    todo::replace(&path, &text, &edited).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some("; its item ticked in TODO.md, uncommitted".into()))
 }
 

@@ -1796,7 +1796,7 @@ fn add_ids(paths: &[PathBuf], apply: bool) -> ExitCode {
         if !apply || minted.is_empty() {
             continue;
         }
-        if let Err(err) = todo::save(&file, &edited) {
+        if let Err(err) = todo::replace(&file, &text, &edited) {
             println!("{}: error: {err}", file.display());
             failed = true;
             continue;
@@ -1849,8 +1849,9 @@ fn rewrite(writes: &[(PathBuf, String, String)], confirm: Confirm, failed: &mut 
         }
     }
     let mut all = true;
-    for (file, _, now) in writes {
-        if let Err(err) = todo::save(file, now) {
+    // Read again: the question may have waited while the file was edited.
+    for (file, was, now) in writes {
+        if let Err(err) = todo::replace(file, was, now) {
             println!("{}: error: {err}", file.display());
             *failed = true;
             all = false;

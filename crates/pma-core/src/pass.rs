@@ -1791,7 +1791,8 @@ fn emit(
                     Err(why) => return Ok(Err(why)),
                 },
             };
-            todo::save(&file, &updated).map_err(|e| format!("{}: {e}", file.display()))?;
+            todo::replace(&file, &text, &updated)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
             Ok(Ok(()))
         }
         Sink::Doc => {
@@ -1823,7 +1824,7 @@ fn emit(
                 "" => format!("{block}\n"),
                 kept => format!("{kept}\n\n{block}\n"),
             };
-            todo::save(&file, &new).map_err(|e| format!("{}: {e}", file.display()))?;
+            todo::replace(&file, &old, &new).map_err(|e| format!("{}: {e}", file.display()))?;
             Ok(Ok(()))
         }
     }

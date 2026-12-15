@@ -267,7 +267,7 @@ pub fn apply(repo: &str, todo_path: &Path, actions: &[Action]) -> Result<usize, 
         let text = std::fs::read_to_string(todo_path).map_err(io)?;
         let edited = f(&text)
             .ok_or_else(|| format!("{} changed during sync; run it again", todo_path.display()))?;
-        todo::save(todo_path, &edited).map_err(io)
+        todo::replace(todo_path, &text, &edited).map_err(io)
     };
     // The planned line must still hold the planned item, unlinked. A line
     // added above it while `gh issue create` ran would put `gh:N` on another

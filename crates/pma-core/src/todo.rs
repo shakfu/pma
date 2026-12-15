@@ -958,6 +958,23 @@ pub fn save(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     written
 }
 
+/// As `save`, but refuses when the file no longer holds `read`, the text the
+/// edit was made from: a line written since would be lost. A missing file
+/// reads as empty.
+pub fn replace(path: &std::path::Path, read: &str, text: &str) -> std::io::Result<()> {
+    let now = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if now != read {
+        return Err(std::io::Error::other(
+            "changed since pma read it; nothing written, run the command again",
+        ));
+    }
+    save(path, text)
+}
+
 /// Unsynced items are identified by their normalised text, and synced ones by
 /// `gh:N`, so either repeating breaks identity.
 fn check_duplicates(out: &mut Parsed) {
@@ -1565,6 +1582,36 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left.len(), 2, "no temporary file is left: {left:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An item added after the read stays: the write is refused.
+    #[test]
+    fn replace_refuses_a_file_changed_since_it_was_read() {
+        let dir = std::env::temp_dir().join(format!("pma-todo-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("TODO.md");
+        let read = "# TODO\n\n- [ ] one\n";
+        std::fs::write(&path, format!("{read}- [ ] added meanwhile\n")).unwrap();
+        let e = replace(&path, read, "# TODO\n\n- [x] one\n").unwrap_err();
+        assert!(e.to_string().contains("changed since pma read it"), "{e}");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("added meanwhile")
+        );
+
+        std::fs::write(&path, read).unwrap();
+        replace(&path, read, "# TODO\n\n- [x] one\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# TODO\n\n- [x] one\n"
+        );
+        // A missing file reads as empty; one made since is refused.
+        let doc = dir.join("doc.md");
+        replace(&doc, "", "text\n").unwrap();
+        assert!(replace(&doc, "", "other\n").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -10,11 +10,22 @@ impl Store {
         if !self.settings.exists() {
             crate::settings::create(&self.settings, &self.settings_from_tables()?)?;
         }
-        let (text, settings) = crate::settings::read(&self.settings)?;
         let synced: Option<String> = self
             .conn
             .query_row("SELECT text FROM settings_sync", [], |r| r.get(0))
             .optional()?;
+        // An empty file is a write cut short, not a wish to drop every
+        // setting; the text last applied is the only other copy.
+        if let Some(old) = synced.as_deref().filter(|t| !t.trim().is_empty())
+            && std::fs::read_to_string(&self.settings)?.trim().is_empty()
+        {
+            crate::settings::write(&self.settings, old)?;
+            eprintln!(
+                "pma: {} was empty; restored the settings last read from it",
+                self.settings.display()
+            );
+        }
+        let (text, settings) = crate::settings::read(&self.settings)?;
         if synced.as_deref() != Some(text.as_str()) {
             self.apply_settings(&text, &settings)?;
         }
@@ -338,6 +349,41 @@ mod tests {
         drop(store);
         let e = Store::open(&path).err().expect("refused").to_string();
         assert!(e.contains("config.max_parallel"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An empty settings.toml, as a crash during a write can leave, is
+    /// restored from the text last applied; the tables keep their rows.
+    #[test]
+    fn an_empty_settings_file_is_restored() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("settings-empty");
+        let path = dir.join("p.db");
+        let file = dir.join(crate::settings::FILE);
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .change_settings(|doc| crate::settings::set_config(doc, "agent_budget", "3"))
+                .unwrap();
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert!(
+            store
+                .config_rows()
+                .unwrap()
+                .contains(&("agent_budget".into(), "3".into()))
+        );
+        assert!(!store.agents().unwrap().is_empty());
+        // A later write keeps the file's mode.
+        store
+            .change_settings(|doc| crate::settings::set_config(doc, "agent_budget", "4"))
+            .unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 

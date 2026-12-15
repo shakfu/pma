@@ -338,12 +338,10 @@ pub fn edit<T>(path: &Path, f: impl FnOnce(&mut DocumentMut) -> T) -> Result<T> 
     Ok(out)
 }
 
-/// Through a temporary file and a rename, so a reader never sees half of it.
-fn write(path: &Path, text: &str) -> Result<()> {
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+/// As `todo::save` writes TODO.md: flushed to disk before the rename, so a
+/// crash cannot leave the file empty, and with the old file's permissions.
+pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
+    crate::todo::save(path, text).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
 fn array(items: impl IntoIterator<Item = String>) -> Array {

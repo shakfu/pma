@@ -325,10 +325,14 @@ dialog h2 { margin: 0; font-size: 17px; font-weight: 650; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .hidden { display: none !important; }
 .cmdline { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; padding: 6px 12px; background: var(--surface); border-top: 1px solid var(--border-strong); font-family: ui-monospace, monospace; font-size: 13px; }
-.cmd-names { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 4px; color: var(--text-2); }
+.cmd-names { max-height: 45vh; overflow-y: auto; margin-bottom: 6px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.pal-head { margin: 8px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-3); }
+.pal-row { display: grid; grid-template-columns: minmax(10em, max-content) 1fr auto auto; gap: 12px; align-items: center; padding: 3px 8px; border-radius: var(--radius-sm); cursor: pointer; }
+.pal-row.current { background: var(--accent-soft); }
+.pal-name { font-family: var(--mono); }
+.pal-label { color: var(--text-2); }
 .cmd-names:empty, .cmd-label:empty { display: none; }
 .cmd-label { margin-bottom: 4px; color: var(--accent); font-weight: 600; }
-.cmd-name.current { color: var(--surface); background: var(--accent); padding: 0 4px; border-radius: 3px; }
 .cmd-row { display: flex; align-items: flex-start; gap: 4px; }
 .cmd-row textarea { flex: 1; font: inherit; line-height: 1.4; border: 0; outline: 0; padding: 0; background: transparent; color: var(--text); resize: none; overflow: hidden; }
 /* A prompt's text grows upward to eight lines, then scrolls. */

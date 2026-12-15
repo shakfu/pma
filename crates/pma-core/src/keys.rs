@@ -1249,6 +1249,150 @@ fn cli_binding() -> &'static Binding {
         .expect("`Act::Cli` has a key")
 }
 
+/// One line of the `:` palette: the name `:` takes, what it does, its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// Empty where it would only repeat the name.
+    pub label: String,
+    /// `None` for a `pma` command, which has no key.
+    pub key: Option<&'static str>,
+    /// The act that moves the selected row on, as the toolbar marks it.
+    pub next: bool,
+}
+
+/// The palette's entries under one heading: the selected row, this view,
+/// anywhere, or `pma` commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub title: String,
+    pub entries: Vec<Entry>,
+}
+
+/// What `:` lists under the line: the commands `resolve` takes here, grouped
+/// by what they act on, narrowed to those whose name or label contains
+/// `typed`. Empty once an argument follows the name. Moves between rows and
+/// panes are left out: their keys are quicker than their names.
+pub fn palette(typed: &str, tab: Tab, pick: &Pick, integration: Integration) -> Vec<Group> {
+    if typed.trim_start().contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let word = typed.trim().to_lowercase();
+    let hit = |name: &str, label: &str| {
+        name.contains(word.as_str()) || label.to_lowercase().contains(word.as_str())
+    };
+    let next = screen::next_act(pick);
+    let offered = commands(tab, pick);
+    let mut row = Vec::new();
+    let mut view = Vec::new();
+    let mut anywhere = Vec::new();
+    for (name, b) in offered.iter().cloned() {
+        if matches!(
+            b.command,
+            Command::Down
+                | Command::Up
+                | Command::First
+                | Command::Last
+                | Command::PageDown
+                | Command::PageUp
+                | Command::NextPane
+                | Command::PrevPane
+                | Command::Back
+        ) {
+            continue;
+        }
+        // Commands `commands` offers on any row, which act on some only.
+        let off_row = match b.command {
+            Command::ViewDiff => !matches!(pick, Pick::Run { .. }),
+            Command::OpenProject => pick.project().is_none(),
+            _ => false,
+        };
+        let label = label(b, integration);
+        if off_row || !hit(&name, label) {
+            continue;
+        }
+        // A label that only spells the name out says nothing more.
+        let spelled = name.replace('-', " ");
+        let label = match spelled.starts_with(label) {
+            true => String::new(),
+            false => label.to_string(),
+        };
+        let entry = Entry {
+            next: matches!(b.command, Command::Act(a) if Some(a) == next),
+            name,
+            label,
+            key: Some(shown(b.key)),
+        };
+        match b.command {
+            Command::Act(a) if a.on_row() => row.push(entry),
+            _ if b.tabs.is_empty() => anywhere.push(entry),
+            _ => view.push(entry),
+        }
+    }
+    // By name only: their one-liners are long enough to match most text.
+    let cli: Vec<Entry> = CLI_TABLE
+        .iter()
+        .filter(|(name, _, _)| {
+            name.contains(word.as_str()) && !offered.iter().any(|(n, _)| n == name)
+        })
+        .map(|(name, about, _)| Entry {
+            name: name.to_string(),
+            label: about.to_string(),
+            key: None,
+            next: false,
+        })
+        .collect();
+    [
+        (
+            pick_title(pick).unwrap_or_else(|| "selected row".into()),
+            row,
+        ),
+        (tab.title().to_string(), view),
+        ("anywhere".into(), anywhere),
+        ("pma commands".into(), cli),
+    ]
+    .into_iter()
+    .filter(|(_, entries)| !entries.is_empty())
+    .map(|(title, entries)| Group { title, entries })
+    .collect()
+}
+
+/// The entry Enter runs before any is chosen: the one named exactly, or as
+/// an alias, else the first whose name begins with `typed`, else the first.
+/// An index into the groups' entries, in order.
+pub fn best(typed: &str, groups: &[Group]) -> usize {
+    let word = typed.trim();
+    let word = ALIASES
+        .iter()
+        .find(|(a, _)| *a == word)
+        .map_or(word.to_string(), |(_, c)| c.name());
+    let names: Vec<&str> = groups
+        .iter()
+        .flat_map(|g| g.entries.iter().map(|e| e.name.as_str()))
+        .collect();
+    names
+        .iter()
+        .position(|n| *n == word)
+        .or_else(|| names.iter().position(|n| n.starts_with(word.as_str())))
+        .unwrap_or(0)
+}
+
+/// The selected row as the palette heads it: "run #42", "task portal:31".
+fn pick_title(pick: &Pick) -> Option<String> {
+    let row = screen::selection(pick)?;
+    Some(match pick {
+        Pick::Run { .. } => format!("run #{row}"),
+        Pick::Job { .. } => format!("job #{row}"),
+        Pick::Note { .. } => format!("note #{row}"),
+        Pick::Task { .. }
+        | Pick::Project {
+            target: Some(_), ..
+        } => format!("task {row}"),
+        Pick::Campaign { .. } => format!("campaign {row}"),
+        _ => format!("project {row}"),
+    })
+}
+
 /// The commands `:` offers on `tab` for a row about `pick`, one binding
 /// each, in table order. An act on a row that does not fit it is left out.
 pub fn commands(tab: Tab, pick: &Pick) -> Vec<(String, &'static Binding)> {
@@ -1628,6 +1772,79 @@ mod tests {
             ),
             ["dispatch", "dispatch-push", "dispatch-interactive"]
         );
+    }
+
+    /// `:` lists what applies here under the row, the view, anywhere and
+    /// `pma`, each with its key, the next act marked; typing narrows it by
+    /// name or label, and an argument hides it.
+    #[test]
+    fn the_palette_groups_what_applies_here() {
+        let run = Pick::Run {
+            id: 42,
+            clean: true,
+            fixing: false,
+            clone: false,
+            empty: false,
+            state: "ready".into(),
+            project: "p".into(),
+        };
+        let all = palette("", Tab::Inbox, &run, Integration::default());
+        let titles: Vec<&str> = all.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["run #42", "inbox", "anywhere", "pma commands"]);
+        let entry = |groups: &[Group], name: &str| {
+            groups
+                .iter()
+                .flat_map(|g| g.entries.iter().map(move |e| (g.title.clone(), e.clone())))
+                .find(|(_, e)| e.name == name)
+        };
+        let (under, approve) = entry(&all, "approve-run").expect("approve listed");
+        assert_eq!(
+            (under.as_str(), approve.key, approve.next),
+            ("run #42", Some("a"), true)
+        );
+        assert!(!entry(&all, "reject-run").unwrap().1.next);
+        assert_eq!(entry(&all, "help").unwrap().0, "anywhere");
+        assert_eq!(entry(&all, "down"), None, "a move is quicker by its key");
+        let (_, stale) = entry(&all, "stale").expect("a pma command");
+        assert_eq!(stale.key, None);
+        // `push` is the row's act, not listed again as the CLI's.
+        assert_eq!(entry(&all, "push").unwrap().0, "run #42");
+
+        let narrowed = palette("disp", Tab::Inbox, &run, Integration::default());
+        assert!(entry(&narrowed, "approve-run").is_none());
+        assert!(entry(&narrowed, "dispatch").is_some(), "the pma command");
+        let by_label = palette("pager", Tab::Inbox, &run, Integration::default());
+        assert!(entry(&by_label, "diff").is_some(), "matched by its label");
+        assert!(palette("push 42", Tab::Inbox, &run, Integration::default()).is_empty());
+        let ap = palette("ap", Tab::Inbox, &run, Integration::default());
+        assert!(
+            entry(&ap, "integrate").is_none(),
+            "a pma command matches by name only"
+        );
+        assert!(
+            entry(&ap, "pr").is_none(),
+            "`pr` is the row's act, filtered out"
+        );
+        assert_eq!(
+            palette("", Tab::Inbox, &Pick::Nothing, Integration::default())[0].title,
+            "inbox"
+        );
+
+        let names = |g: &[Group]| -> Vec<String> {
+            g.iter()
+                .flat_map(|g| g.entries.iter().map(|e| e.name.clone()))
+                .collect()
+        };
+        let at = |typed: &str| {
+            names(&palette(typed, Tab::Inbox, &run, Integration::default()))[best(
+                typed,
+                &palette(typed, Tab::Inbox, &run, Integration::default()),
+            )]
+            .clone()
+        };
+        assert_eq!(at("push"), "push", "exact beats `push-approved`");
+        assert_eq!(at("q"), "quit", "an alias");
+        assert_eq!(at("hist"), "history", "a prefix");
     }
 
     #[test]

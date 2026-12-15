@@ -119,12 +119,11 @@ enum Mode {
     },
     /// Typing the tab's filter; Enter keeps it, Escape clears it.
     Filter,
-    /// A `:` line: a command by name, and its argument. `names` are what
-    /// Tab offered, and `at` the one it put in the line. `recall`: the
-    /// history entry Up put in the line, and the text typed before it.
+    /// A `:` line: a command by name, and its argument. `at` is the palette
+    /// entry Up or Down chose; `None` is `keys::best`'s. `recall`: the
+    /// history entry `C-p` put in the line, and the text typed before it.
     Command {
         input: String,
-        names: Vec<String>,
         at: Option<usize>,
         recall: Option<(usize, String)>,
     },
@@ -846,31 +845,55 @@ impl App {
         self.command(binding, None)
     }
 
-    /// A key on a `:` line. Tab completes the command's name: to what every
-    /// match shares, then through each match; BackTab goes back.
+    /// The palette under a `:` line, and the entry chosen in it.
+    fn listed(&self) -> (Vec<keys::Group>, usize) {
+        let Mode::Command { input, at, .. } = &self.mode else {
+            return (Vec::new(), 0);
+        };
+        let groups = keys::palette(input, self.tab, &self.pick().0, self.integration);
+        let n: usize = groups.iter().map(|g| g.entries.len()).sum();
+        let at = at.unwrap_or_else(|| keys::best(input, &groups));
+        (groups, at.min(n.saturating_sub(1)))
+    }
+
+    /// A key on a `:` line. Up and Down choose from the palette, Tab puts
+    /// the chosen name in the line for an argument, and Enter runs it.
+    /// `C-p` and `C-n` recall history, as do Up and Down with no palette.
     fn line_key(&mut self, key: &str) -> Option<Request> {
         let pick = self.pick().0;
         let tab = self.tab;
-        let Mode::Command {
-            input,
-            names,
-            at,
-            recall,
-        } = &mut self.mode
-        else {
+        let (groups, chosen) = self.listed();
+        let names: Vec<String> = groups
+            .iter()
+            .flat_map(|g| g.entries.iter().map(|e| e.name.clone()))
+            .collect();
+        let Mode::Command { input, at, recall } = &mut self.mode else {
             unreachable!("on a command line");
         };
-        // Any key but Up and Down keeps the line as it now is.
-        if !matches!(key, "ArrowUp" | "ArrowDown") {
+        let key = match key {
+            "ArrowUp" | "ArrowDown" if !names.is_empty() && recall.is_none() => {
+                let n = names.len();
+                *at = Some(match key {
+                    "ArrowUp" => (chosen + n - 1) % n,
+                    _ => (chosen + 1) % n,
+                });
+                return None;
+            }
+            "ArrowUp" | "C-p" => "C-p",
+            "ArrowDown" | "C-n" => "C-n",
+            k => k,
+        };
+        // Any key but a recall keeps the line as it now is.
+        if !matches!(key, "C-p" | "C-n") {
             *recall = None;
         }
         match key {
             // As vim's: the older or newer lines that begin with what was typed.
-            "ArrowUp" | "ArrowDown" => {
+            "C-p" | "C-n" => {
                 let (from, stem) = recall.take().unwrap_or((self.history.len(), input.clone()));
                 let hit = |i: &usize| self.history[*i].starts_with(&stem);
                 let next = match key {
-                    "ArrowUp" => (0..from).rev().find(hit),
+                    "C-p" => (0..from).rev().find(hit),
                     _ => (from + 1..self.history.len()).find(hit),
                 };
                 match next {
@@ -878,56 +901,37 @@ impl App {
                         *input = self.history[i].clone();
                         *recall = Some((i, stem));
                     }
-                    None if key == "ArrowDown" => *input = stem,
+                    None if key == "C-n" => *input = stem,
                     None => *recall = (from < self.history.len()).then_some((from, stem)),
                 }
-                names.clear();
                 *at = None;
                 self.caret = usize::MAX;
             }
             "Escape" => self.mode = Mode::Normal,
             // As in vim: deleting past the colon leaves the line.
             "Backspace" if input.is_empty() => self.mode = Mode::Normal,
-            "Tab" | "BackTab" if !names.is_empty() => {
-                let n = names.len();
-                let i = match (*at, key) {
-                    (None, "Tab") => 0,
-                    (None, _) => n - 1,
-                    (Some(i), "Tab") => (i + 1) % n,
-                    (Some(i), _) => (i + n - 1) % n,
-                };
-                *at = Some(i);
-                *input = names[i].clone();
-                self.caret = usize::MAX;
-            }
             // Names only: an argument is a project, a tag or free text.
             "Tab" | "BackTab" if input.contains(char::is_whitespace) => {}
-            "Tab" | "BackTab" => {
-                let found = keys::complete(input, tab, &pick);
-                match found.as_slice() {
-                    [] => {
-                        let text = format!("No command begins `{input}` here.");
-                        self.say(text, Tone::Warn);
-                    }
-                    [only] => *input = only.clone(),
-                    many => {
-                        let shared = common_prefix(many);
-                        if shared.len() > input.len() {
-                            *input = shared;
-                        } else {
-                            *at = Some(0);
-                            *input = many[0].clone();
-                        }
-                        *names = found;
-                    }
+            "Tab" | "BackTab" => match names.get(chosen) {
+                Some(name) => {
+                    *input = format!("{name} ");
+                    *at = None;
+                    self.caret = usize::MAX;
                 }
-                self.caret = usize::MAX;
-            }
+                None => {
+                    let text = format!("No command matches `{input}` here.");
+                    self.say(text, Tone::Warn);
+                }
+            },
             "Enter" => {
-                let Mode::Command { input, .. } = std::mem::replace(&mut self.mode, Mode::Normal)
-                else {
-                    unreachable!("on a command line");
+                // The chosen entry, unless nothing was typed or chosen: a
+                // bare Enter leaves, as it always did.
+                let run = match (names.get(chosen), input.trim().is_empty(), *at) {
+                    (_, true, None) | (None, ..) => input.clone(),
+                    (Some(name), ..) => name.clone(),
                 };
+                self.mode = Mode::Normal;
+                let input = run;
                 if input.trim().is_empty() {
                     return None;
                 }
@@ -949,7 +953,6 @@ impl App {
             }
             k => {
                 if edit(input, &mut self.caret, k) {
-                    names.clear();
                     *at = None;
                 }
             }
@@ -1119,7 +1122,6 @@ impl App {
                 self.caret = 0;
                 self.mode = Mode::Command {
                     input: String::new(),
-                    names: Vec::new(),
                     at: None,
                     recall: None,
                 };
@@ -1505,9 +1507,90 @@ impl App {
                 at,
                 ..
             } => self.render_check(frame, body, label, &items, &on, at),
-            // Text, a filter and a command line are typed in the footer.
-            Mode::Normal | Mode::Prompt { .. } | Mode::Filter | Mode::Command { .. } => {}
+            Mode::Command { .. } => self.render_palette(frame, body),
+            // Text and a filter are typed in the footer.
+            Mode::Normal | Mode::Prompt { .. } | Mode::Filter => {}
         }
+    }
+
+    /// The `:` palette, over the bottom of the body, just above the line:
+    /// headings, then each entry's name, label and key, the chosen one
+    /// reversed. It scrolls to keep the chosen entry in view.
+    fn render_palette(&self, frame: &mut Frame, area: Rect) {
+        let (groups, chosen) = self.listed();
+        if groups.is_empty() {
+            return;
+        }
+        let p = self.palette;
+        let wide = groups
+            .iter()
+            .flat_map(|g| g.entries.iter().map(|e| e.name.chars().count()))
+            .max()
+            .unwrap_or(0);
+        // Labels pad to one column so keys line up; a `pma` command's
+        // one-liner has no key after it and does not widen the column.
+        let label_wide = groups
+            .iter()
+            .flat_map(|g| g.entries.iter().filter(|e| e.key.is_some()))
+            .map(|e| e.label.chars().count())
+            .max()
+            .unwrap_or(0);
+        let mut lines: Vec<Line> = Vec::new();
+        let mut at_line = 0;
+        let mut i = 0;
+        for g in &groups {
+            lines.push(Line::styled(
+                g.title.to_uppercase(),
+                p.muted().add_modifier(Modifier::BOLD),
+            ));
+            for e in &g.entries {
+                let here = i == chosen;
+                if here {
+                    at_line = lines.len();
+                }
+                let mut spans = vec![
+                    Span::raw(if here { "> " } else { "  " }),
+                    Span::styled(format!("{:<wide$}  ", e.name), p.accent()),
+                ];
+                if let Some(k) = e.key {
+                    spans.push(Span::raw(format!("{:<label_wide$}", e.label)));
+                    spans.push(Span::styled(
+                        format!("  {k}"),
+                        Style::new().add_modifier(Modifier::BOLD),
+                    ));
+                }
+                if e.key.is_none() {
+                    spans.push(Span::raw(e.label.clone()));
+                }
+                if e.next {
+                    spans.push(Span::styled("  next", p.tone(Tone::Good)));
+                }
+                let line = Line::from(spans);
+                lines.push(match here {
+                    true => line.style(Style::new().add_modifier(Modifier::REVERSED)),
+                    false => line,
+                });
+                i += 1;
+            }
+        }
+        let height = (lines.len() as u16 + 2).min(area.height);
+        let inside = height.saturating_sub(2) as usize;
+        let scroll = (at_line + 1).saturating_sub(inside) as u16;
+        let box_area = Rect {
+            y: area.y + area.height - height,
+            height,
+            ..area
+        };
+        frame.render_widget(Clear, box_area);
+        frame.render_widget(
+            Paragraph::new(lines).scroll((scroll, 0)).block(
+                dialog(p, " : ", p.accent()).title_bottom(Line::styled(
+                    format!(" {i} commands; Up/Down choose, Enter runs, Tab adds arguments, C-p recalls, Esc closes "),
+                    p.muted(),
+                )),
+            ),
+            box_area,
+        );
     }
 
     fn title_bar(&self, width: u16) -> Line<'static> {
@@ -1567,7 +1650,7 @@ impl App {
 
     /// The footer's lines. Typed text goes on the bottom line, as in vim:
     /// `/` and the filter; `>` and an act's text under its label; or `:` and
-    /// a command with the names Tab offers above it, as vim's wildmenu.
+    /// a command, with the palette drawn above it over the body.
     fn foot(&self, width: u16) -> Vec<Line<'static>> {
         let p = self.palette;
         let caret = self.caret;
@@ -1585,10 +1668,8 @@ impl App {
             spans.extend(caret_spans(shown, Some(at - skip)));
             Line::from(spans)
         };
-        let (input, names, at) = match &self.mode {
-            Mode::Command {
-                input, names, at, ..
-            } => (input, names, at),
+        let input = match &self.mode {
+            Mode::Command { input, .. } => input,
             Mode::Filter => {
                 let text = self.filter[index(self.tab)].as_deref().unwrap_or("");
                 return vec![typed("/", text)];
@@ -1606,21 +1687,7 @@ impl App {
             }
             _ => return fold(self.footer(), width),
         };
-        let mut lines = Vec::new();
-        if !names.is_empty() {
-            let mut spans = vec![Span::raw(" ")];
-            for (i, n) in names.iter().enumerate() {
-                let style = match Some(i) == *at {
-                    true => p.accent().add_modifier(Modifier::REVERSED),
-                    false => Style::new(),
-                };
-                spans.push(Span::styled(n.clone(), style));
-                spans.push(Span::raw("  "));
-            }
-            lines.extend(fold(Line::from(spans), width));
-        }
-        lines.push(typed(":", input));
-        lines
+        vec![typed(":", input)]
     }
 
     fn footer(&self) -> Line<'static> {
@@ -2632,21 +2699,6 @@ fn caret_spans(row: &[char], col: Option<usize>) -> Vec<Span<'static>> {
         Span::styled(under, reversed),
         Span::raw(text(row.get(col + 1..).unwrap_or(&[]))),
     ]
-}
-
-/// The longest start every name shares.
-fn common_prefix(names: &[String]) -> String {
-    let first = names.first().map_or("", String::as_str);
-    let mut end = first.len();
-    for n in names.iter().skip(1) {
-        end = first
-            .bytes()
-            .zip(n.bytes())
-            .take(end)
-            .take_while(|(a, b)| a == b)
-            .count();
-    }
-    first[..end].to_string()
 }
 
 pub fn key_name(code: KeyCode, mods: KeyModifiers) -> Option<String> {
@@ -3765,8 +3817,12 @@ mod tests {
                 },
                 Mode::Command {
                     input: "edit".into(),
-                    names: vec!["edit".into(), "edit-note".into()],
                     at: Some(1),
+                    recall: None,
+                },
+                Mode::Command {
+                    input: String::new(),
+                    at: Some(40),
                     recall: None,
                 },
             ];
@@ -3839,8 +3895,9 @@ mod tests {
         assert_eq!(rows[0].spans[0].content, "> ");
     }
 
-    /// Up and Down recall `:` lines, newest first, as vim's: only those that
-    /// begin with what was typed, and Down past the newest gives it back.
+    /// `C-p` and `C-n` recall `:` lines, newest first, as vim's: only those
+    /// that begin with what was typed, and `C-n` past the newest gives it
+    /// back. Up and Down do the same once an argument hides the palette.
     #[test]
     fn a_command_line_recalls_its_history() {
         let mut app = App::new();
@@ -3856,29 +3913,34 @@ mod tests {
             app.mode = Mode::Normal;
         }
         app.key(":");
-        app.key("ArrowUp");
+        app.key("C-p");
         assert_eq!(line(&app), "scope audio");
-        app.key("ArrowUp");
+        app.key("C-p");
         assert_eq!(line(&app), "help", "a repeat is kept once, at its latest");
-        app.key("ArrowUp");
-        app.key("ArrowUp");
+        app.key("C-p");
+        app.key("C-p");
         assert_eq!(line(&app), "scope rust", "the oldest stays");
-        app.key("ArrowDown");
-        app.key("ArrowDown");
-        app.key("ArrowDown");
+        app.key("C-n");
+        app.key("C-n");
+        app.key("C-n");
         assert_eq!(line(&app), "", "past the newest: what was typed");
         typed(&mut app, "sc");
-        app.key("ArrowUp");
-        app.key("ArrowUp");
+        app.key("C-p");
+        app.key("C-p");
         assert_eq!(line(&app), "scope rust", "only lines that begin `sc`");
         app.key("C-a");
         typed(&mut app, "x");
-        app.key("ArrowUp");
+        app.key("C-p");
         assert_eq!(
             line(&app),
             "xscope rust",
             "an edit starts the search afresh"
         );
+        app.key("Escape");
+        app.key(":");
+        typed(&mut app, "scope ");
+        app.key("ArrowUp");
+        assert_eq!(line(&app), "scope audio", "no palette: Up recalls");
     }
 
     /// Left and Right move the cursor in a prompt, the filter and a command,
@@ -4051,8 +4113,9 @@ mod tests {
         );
     }
 
-    /// `:` reads a command by name: Tab completes it to what the matches
-    /// share, then cycles them; an argument stands in for the prompt.
+    /// `:` lists the commands that apply; typing narrows them, Up and Down
+    /// choose, Tab puts the name in the line for an argument, and Enter runs
+    /// the chosen one. An argument stands in for the prompt.
     #[test]
     fn a_command_line_completes_and_runs() {
         let mut app = App::new();
@@ -4067,21 +4130,41 @@ mod tests {
             _ => None,
         };
         app.key(":");
-        typed(&mut app, "e");
-        app.key("Tab");
-        assert_eq!(
-            line(&app).as_deref(),
-            Some("edit"),
-            "what the matches share"
+        let titles: Vec<String> = app.listed().0.into_iter().map(|g| g.title).collect();
+        assert_eq!(titles, ["note #3", "inbox", "anywhere", "pma commands"]);
+        let shown = screen_text(&mut app);
+        assert!(
+            shown.contains("NOTE #3") && shown.contains("> edit-note"),
+            "{shown}"
         );
+        typed(&mut app, "edit");
+        let shown = screen_text(&mut app);
+        assert!(
+            shown.contains("> edit ")
+                && shown.contains("edit-note")
+                && !shown.contains("remove-note"),
+            "the exact name is chosen; the rest narrow away: {shown}"
+        );
+        app.key("ArrowDown");
+        assert!(screen_text(&mut app).contains("> edit-note"));
         app.key("Tab");
-        app.key("Tab");
-        assert_eq!(line(&app).as_deref(), Some("edit-note"));
-        assert!(screen_text(&mut app).contains(":edit-note"));
-        app.key("BackTab");
-        assert_eq!(line(&app).as_deref(), Some("edit"));
+        assert_eq!(line(&app).as_deref(), Some("edit-note "));
+        assert!(app.listed().0.is_empty(), "an argument hides it");
         app.key("Escape");
         assert_eq!(app.mode, Mode::Normal);
+
+        app.key(":");
+        typed(&mut app, "edit");
+        app.key("ArrowDown");
+        assert!(
+            app.key("Enter").is_none() && matches!(app.mode, Mode::Prompt { .. }),
+            "Enter runs the chosen `edit-note`, which asks for its text: {:?}",
+            app.mode
+        );
+        app.mode = Mode::Normal;
+        app.key(":");
+        assert_eq!(app.key("Enter"), None);
+        assert_eq!(app.mode, Mode::Normal, "a bare Enter runs nothing");
 
         app.key(":");
         typed(&mut app, "ad");

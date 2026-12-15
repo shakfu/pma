@@ -26,6 +26,8 @@ Upgrading from 0.10:
 
 ### Added
 
+- **A palette under the `:` line** (gh:5), in the TUI and web. It lists the commands that apply, grouped under the selected row, the view, anywhere, and `pma` commands. Each entry shows its key, and the act that moves the row on is marked `next`. Typing narrows the list by name or label; `pma` commands match by name only, because their one-liners match most text. Up and Down choose an entry, Enter runs it, and `Tab` puts its name in the line for an argument. History moves to `C-p`/`C-n`; Up and Down still recall once an argument hides the palette. One list in `pma_core::keys::palette` feeds both front ends, so they cannot differ. Moves between rows and panes are left out: their keys are quicker than their names.
+
 - **The fix-CI loop.** A headless `pma dispatch <project>:ci` now works on a pull request. pma pushes each round and waits for the checks. It re-runs failed jobs once. While they still fail, the agent gets the new log for another round. After `ci_loop.max` rounds (3) the loop stops, and the pull request waits for `pma merge`. The agent never pushes, and pma never merges. A round goes to `pma review` when verify fails or the change edits `.github/` outside `.github/workflows/`. Deleting a test, adding a skip marker, or changing nothing does the same. A loop that runs out of rounds charges one attempt. A round's code runs in CI unreviewed. So a workflow must trigger on `pull_request`. No workflow a round's push or pull request starts may get a secret or a write token. The repository's default `GITHUB_TOKEN` must only read. `ci_loop.max 0` turns the loop off; `--local` and `--interactive` skip it. With `--push` (`D`) the loop still runs and ends at the pull request. Design: `docs/dev/ci-loop.md`.
 
   ```sh

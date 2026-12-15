@@ -1254,22 +1254,11 @@ function onKey(e) {
 // `lead`: `:` for a command, `/` for the tab's filter, `>` for an act's
 // text. `answer` settles the text's promise: the line, or null.
 // `recall`: the history entry Up put in the line, and the text typed before.
-const C = { names: [], at: -1, lead: ":", answer: null, recall: null };
+// `groups`: the palette for the text `typed`; `at` the entry Up or Down
+// chose, -1 for the server's `best`.
+const C = { groups: [], typed: "", best: 0, at: -1, seq: 0, lead: ":", answer: null, recall: null };
 // `:` lines run this page, oldest first, each once; as the TUI's.
 const HISTORY = [];
-
-// The commands `:` offers here, by name, one binding each; a row act that
-// does not fit the row is left out. As pma_core::keys::commands.
-function commands() {
-  const fits = currentActs();
-  const out = new Map();
-  for (const b of onTab()) {
-    if (b.command.kind === "Line" || out.has(b.name)) continue;
-    if (b.command.kind === "act" && b.command.row && !fits.includes(b.command.act)) continue;
-    out.set(b.name, b);
-  }
-  return out;
-}
 
 // The binding a typed line names here, and its argument:
 // pma_core::keys::resolve, asked of the server.
@@ -1279,16 +1268,69 @@ async function resolveLine(line) {
   return { b: S.keys.bindings[got.binding], arg: got.arg };
 }
 
-function drawNames() {
-  $("cmd-names").replaceChildren(...C.names.map((n, i) => el("span", {
-    class: i === C.at ? "cmd-name current" : "cmd-name",
-    role: "option",
-    "aria-selected": String(i === C.at),
-  }, n)));
+// The palette's entries, in the order Up and Down walk them.
+function entries() {
+  return C.groups.flatMap((g) => g.entries);
+}
+
+function chosen() {
+  return C.at >= 0 ? C.at : C.best;
+}
+
+// keys::palette for what the line holds, asked of the server. A reply to
+// an older line is dropped.
+async function loadPalette() {
+  const typed = $("cmd-input").value;
+  const seq = ++C.seq;
+  let got = { groups: [], best: 0 };
+  try {
+    got = await api("/api/palette", { typed, tab: S.tab, pick: currentPick() });
+  } catch (_) { /* no palette; the line still runs */ }
+  if (seq !== C.seq || C.lead !== ":") return;
+  C.groups = got.groups;
+  C.best = got.best;
+  C.typed = typed;
+  C.at = -1;
+  drawPalette();
+}
+
+// Headings, then each entry's name, label and key; the chosen one marked.
+// A click runs an entry.
+function drawPalette() {
+  const at = chosen();
+  let i = 0;
+  const rows = [];
+  for (const g of C.groups) {
+    rows.push(el("div", { class: "pal-head", role: "presentation" }, g.title));
+    for (const e of g.entries) {
+      const here = i === at;
+      const n = i;
+      rows.push(el("div", {
+        class: here ? "pal-row current" : "pal-row",
+        role: "option",
+        id: `pal-${n}`,
+        "aria-selected": String(here),
+        onmousedown: (ev) => { ev.preventDefault(); C.at = n; runLine(); },
+      },
+      el("span", { class: "pal-name" }, e.name),
+      el("span", { class: "pal-label" }, e.label),
+      e.next ? el("span", { class: "pill tone-good" }, "next") : null,
+      e.key ? el("kbd", {}, e.key) : el("span")));
+      i++;
+    }
+  }
+  const box = $("cmd-names");
+  box.replaceChildren(...rows);
+  const input = $("cmd-input");
+  input.setAttribute("aria-expanded", String(rows.length > 0));
+  if (rows.length) input.setAttribute("aria-activedescendant", `pal-${at}`);
+  else input.removeAttribute("aria-activedescendant");
+  const cur = box.querySelector(".current");
+  if (cur) cur.scrollIntoView({ block: "nearest" });
 }
 
 const LINES = {
-  ":": { hint: "", aria: "Command; Tab completes, Up recalls" },
+  ":": { hint: "", aria: "Command; Up and Down choose, Tab adds arguments, Control+P recalls" },
   "/": { hint: "", aria: "Filter rows; Up and Down move, Enter keeps, Esc clears" },
   ">": { hint: "Enter submits, Esc cancels" },
 };
@@ -1297,11 +1339,11 @@ const LINES = {
 // the rows as it is typed, from the one already kept; an act's text starts
 // from `input`, under its `label`.
 function openLine(lead = ":", label = "", input = "") {
-  C.names = [];
+  C.groups = [];
   C.at = -1;
   C.lead = lead;
   C.recall = null;
-  drawNames();
+  drawPalette();
   $("cmd-label").textContent = label;
   $("cmd-lead").textContent = lead;
   $("cmd-hint").textContent = LINES[lead].hint;
@@ -1312,6 +1354,7 @@ function openLine(lead = ":", label = "", input = "") {
   $("cmdline").classList.remove("hidden");
   fitLine();
   $("cmd-input").focus();
+  if (lead === ":") loadPalette();
 }
 
 // The bar as tall as its text: one line, or a prompt's wrapped lines.
@@ -1359,29 +1402,14 @@ function filterKey(e) {
   }
 }
 
-// Tab completes the name: to what every match shares, then through each
-// match; Shift+Tab goes back. Names only: an argument is free text.
-function completeLine(back) {
+// Tab puts the chosen name in the line, for an argument to follow.
+function fillLine() {
   const input = $("cmd-input");
-  const n = C.names.length;
-  if (n) {
-    C.at = C.at < 0 ? (back ? n - 1 : 0) : (C.at + (back ? n - 1 : 1)) % n;
-    input.value = C.names[C.at];
-  } else if (!/\s/.test(input.value)) {
-    const names = [...commands().keys()];
-    for (const c of S.keys.cli) if (!names.includes(c)) names.push(c);
-    const found = names.filter((k) => k.startsWith(input.value));
-    if (!found.length) toast(`No command begins \`${input.value}\` here.`, "warn");
-    else if (found.length === 1) input.value = found[0];
-    else {
-      let shared = found[0];
-      for (const f of found) while (!f.startsWith(shared)) shared = shared.slice(0, -1);
-      if (shared.length > input.value.length) input.value = shared;
-      else { C.at = 0; input.value = found[0]; }
-      C.names = found;
-    }
-  }
-  drawNames();
+  if (/\s/.test(input.value)) return;
+  const e = C.typed === input.value ? entries()[chosen()] : null;
+  if (!e) return toast(`No command matches \`${input.value}\` here.`, "warn");
+  input.value = `${e.name} `;
+  loadPalette();
 }
 
 function textKey(e) {
@@ -1411,9 +1439,7 @@ function recallLine(up) {
     input.value = stem;
     C.recall = null;
   }
-  C.names = [];
-  C.at = -1;
-  drawNames();
+  loadPalette();
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
@@ -1436,6 +1462,11 @@ async function lineKey(e) {
     t.dispatchEvent(new Event("input"));
     return;
   }
+  // Readline's history keys; Up and Down too, once the palette is gone.
+  if (C.lead === ":" && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "p" || e.key === "n")) {
+    e.preventDefault();
+    return recallLine(e.key === "p");
+  }
   if (C.lead === "/") return filterKey(e);
   if (C.lead === ">") return textKey(e);
   const input = $("cmd-input");
@@ -1444,23 +1475,35 @@ async function lineKey(e) {
     closeLine();
   } else if (e.key === "Tab") {
     e.preventDefault();
-    completeLine(e.shiftKey);
+    fillLine();
   } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
     e.preventDefault();
-    recallLine(e.key === "ArrowUp");
+    const n = entries().length;
+    if (n && !C.recall && C.typed === input.value) {
+      C.at = (chosen() + (e.key === "ArrowUp" ? n - 1 : 1)) % n;
+      drawPalette();
+    } else recallLine(e.key === "ArrowUp");
   } else if (e.key === "Enter") {
     e.preventDefault();
-    const line = input.value;
-    closeLine();
-    if (!line.trim()) return;
-    const was = HISTORY.indexOf(line);
-    if (was >= 0) HISTORY.splice(was, 1);
-    HISTORY.push(line);
-    if (HISTORY.length > 50) HISTORY.shift();
-    let got;
-    try { got = await resolveLine(line); } catch (err) { toast(err.message, "warn"); return; }
-    run(got.b, ":", got.arg);
+    runLine();
   }
+}
+
+// Runs the chosen entry, or the line as typed when nothing was typed or
+// chosen, or the palette is not for this text: a bare Enter runs nothing.
+async function runLine() {
+  const input = $("cmd-input");
+  const e = C.typed === input.value && (input.value.trim() || C.at >= 0) ? entries()[chosen()] : null;
+  const line = e ? e.name : input.value;
+  closeLine();
+  if (!line.trim()) return;
+  const was = HISTORY.indexOf(line);
+  if (was >= 0) HISTORY.splice(was, 1);
+  HISTORY.push(line);
+  if (HISTORY.length > 50) HISTORY.shift();
+  let got;
+  try { got = await resolveLine(line); } catch (err) { toast(err.message, "warn"); return; }
+  run(got.b, ":", got.arg);
 }
 
 function setBusy(text, cls) {
@@ -1501,9 +1544,7 @@ async function start() {
     }
     if (C.lead !== ":") return;
     C.recall = null;
-    C.names = [];
-    C.at = -1;
-    drawNames();
+    loadPalette();
   });
   $("cmd-input").addEventListener("blur", closeLine);
   $("cmdline").addEventListener("submit", (e) => e.preventDefault());

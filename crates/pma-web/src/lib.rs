@@ -400,6 +400,37 @@ fn route(req: &Request, ctx: &Ctx) -> Response {
                 Err(e) => Response::json(200, &json!({ "error": e })),
             }
         }
+        // What `:` lists under the line as it is typed: keys::palette.
+        ("POST", "/api/palette") => {
+            let Ok(b) = body() else {
+                return Response::status(400);
+            };
+            let (Some(typed), Some(tab)) =
+                (b["typed"].as_str(), b["tab"].as_str().and_then(tab_named))
+            else {
+                return Response::status(400);
+            };
+            let pick = pick_from(&b["pick"]).unwrap_or(Pick::Nothing);
+            let integration = (ctx.open)()
+                .ok()
+                .and_then(|s| api::config(&s).ok())
+                .map(|c| c.integration)
+                .unwrap_or_default();
+            let groups = keys::palette(typed, tab, &pick, integration);
+            let best = keys::best(typed, &groups);
+            let groups: Vec<Value> = groups
+                .iter()
+                .map(|g| {
+                    json!({
+                        "title": g.title,
+                        "entries": g.entries.iter().map(|e| json!({
+                            "name": e.name, "label": e.label, "key": e.key, "next": e.next,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            Response::json(200, &json!({ "groups": groups, "best": best }))
+        }
         // The `pma` commands that act on this page, for `:help`.
         ("POST", "/api/here") => {
             let Ok(b) = body() else {
@@ -426,7 +457,7 @@ fn route(req: &Request, ctx: &Ctx) -> Response {
         | (
             _,
             "/api/ask" | "/api/open" | "/api/act" | "/api/tags" | "/api/usage" | "/api/here"
-            | "/api/resolve",
+            | "/api/resolve" | "/api/palette",
         ) => Response::status(405),
         _ => Response::status(404),
     }

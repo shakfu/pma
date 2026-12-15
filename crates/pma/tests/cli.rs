@@ -6260,6 +6260,21 @@ fn the_web_view_is_local_and_shares_the_store() {
         "{notes}"
     );
 
+    // `:` lists the commands as typed: the core's palette, grouped.
+    let listed = post(
+        port,
+        "/api/palette",
+        &origin,
+        &cookie,
+        r#"{"typed":"hist","tab":"inbox","pick":{"kind":"nothing"}}"#,
+    );
+    assert!(
+        listed.contains(r#""title":"anywhere""#)
+            && listed.contains(r#""name":"history""#)
+            && !listed.contains(r#""name":"inbox""#),
+        "{listed}"
+    );
+
     // A confirmed act that cannot apply is refused before its question.
     let ask = post(
         port,

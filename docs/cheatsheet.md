@@ -176,9 +176,9 @@ A queued job that has not started, or a run whose agent waits for you, says why 
 
 All typing happens on the bottom line, as in vim: `:` a command, `/` the list filter, `>` the text an act asks for.
 
-Type a command by name after `:`; `Tab` completes it, then cycles the matches. An argument takes the place of the prompt: `:add-note buy milk`, `:project audio`, `:scope rust`, `:filter ci`. A unique prefix runs (`:hist`); `:q` quits. Only commands that apply to the selected row are offered.
+`:` lists the commands that apply here, under the selected row, the view, anywhere, and `pma` commands, each with its key. Typing narrows the list; `Up`/`Down` choose, `Enter` runs, `Tab` puts the name in the line for an argument. An argument takes the place of the prompt: `:add-note buy milk`, `:project audio`, `:scope rust`, `:filter ci`. `:hist` Enter runs `history`; `:q` quits.
 
-Any `pma` command runs from `:` as a job, after a confirm that shows its plan: `:stale`, `:project tier 2 audio`. `!` opens the same prompt. On a project's page the project may be left out (`:project tier 2`), and `%` is the selected row (`:push %`). A name both have, such as `prune`, `run` or `commit`, is the view's act when bare and the CLI's with arguments. `:help` lists what acts on the page; `:help prune` is the command's help there. `tui`, `web` and `watch` need a terminal and are refused. `Up`/`Down` recall earlier lines that begin with what is typed. The bottom line takes `C-a`, `C-e`, `C-w`, `C-u`, `C-k`, and word motion with Alt or Ctrl plus an arrow.
+Any `pma` command runs from `:` as a job, after a confirm that shows its plan: `:stale`, `:project tier 2 audio`. `!` opens the same prompt. On a project's page the project may be left out (`:project tier 2`), and `%` is the selected row (`:push %`). A name both have, such as `prune`, `run` or `commit`, is the view's act when bare and the CLI's with arguments. `:help` lists what acts on the page; `:help prune` is the command's help there. `tui`, `web` and `watch` need a terminal and are refused. `C-p`/`C-n` recall earlier lines that begin with what is typed; so do `Up`/`Down` once an argument hides the list. The bottom line takes `C-a`, `C-e`, `C-w`, `C-u`, `C-k`, and word motion with Alt or Ctrl plus an arrow.
 
 ## Context and confirmation
 

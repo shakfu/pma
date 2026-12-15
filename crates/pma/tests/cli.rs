@@ -916,6 +916,38 @@ fn a_previewed_job_acts_on_nothing() {
     assert!(env.ok(&["review", "1"]).starts_with("#1 approved"));
 }
 
+/// A list with one run the command refuses acts on none of it, asked or not.
+#[test]
+fn a_list_with_a_refused_run_acts_on_none() {
+    let s = Scratch::new("listrefused");
+    let (env, origin, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["dispatch", "--auto", "-n", "2"]);
+    env.ok(&["review", "1", "--approve"]);
+
+    let (_, err, ok) = env.run(&["close", "1", "99", "-y"]);
+    assert!(!ok && err.contains("99"), "{err}");
+    assert!(env.ok(&["review"]).contains("#1  approved"));
+
+    let db = rusqlite::Connection::open(env.home.join("projects.db")).unwrap();
+    db.execute(
+        "UPDATE runs SET state = 'approved', approved_by = 'ci-loop',
+            approved_tree = reviewed_tree, approved_head = base WHERE id = 2",
+        [],
+    )
+    .unwrap();
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    let (_, err, ok) = env.run(&["push", "1", "2", "-y"]);
+    assert!(
+        !ok && err.contains("run #2 was approved by the CI loop"),
+        "{err}"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "nothing pushed"
+    );
+}
+
 #[test]
 fn dispatch_review_rework_and_push() {
     let s = Scratch::new("stage3");
@@ -1564,10 +1596,10 @@ fn a_bundle_is_one_run_and_its_approver_says_what_it_closes() {
     let (_, err, success) = env.run(&["dispatch", "alpha:7"]);
     assert!(!success && err.contains("already has a run"), "{err}");
 
-    let (out, _, success) = env.run(&["stage", "1"]);
+    let (_, err, success) = env.run(&["stage", "1"]);
     assert!(
-        !success && out.contains("run #1 is a bundle; approve it first"),
-        "{out}"
+        !success && err.contains("run #1 is a bundle; approve it first"),
+        "{err}"
     );
     let (_, err, success) = env.run(&["review", "1", "--approve", "--drop", "4"]);
     assert!(

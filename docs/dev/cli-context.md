@@ -45,6 +45,7 @@ A command that takes one project (`shell`, `project show`, `project tier`, `deps
 - `-y/--yes`: act without asking.
 - `-d/--dry-run`: print the plan and stop, in a job too. `-n` was taken: it is `--count` on `stale`, `dispatch` and others.
 - No terminal and no `-y`: refuse. A job counts as approved: whoever queued it confirmed, in a front end's dialog or with `-y`.
+- A command that takes several runs checks them all before it acts. One it refuses, or an id with no run, refuses the list.
 
 `--apply` is gone. Default-to-act over default-to-preview: the common case is one command, and a prompt over every act trains a reflexive `y`. `prune` needs no prompt because git restores what it removes, except text that was never committed; that case asks.
 

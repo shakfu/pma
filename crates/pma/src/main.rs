@@ -1454,7 +1454,8 @@ fn gated(asked: Result<bool>, act: impl FnOnce() -> Result<()>) -> Result<()> {
 }
 
 /// Lists the runs `verb` would act on, the approved ones for `all`, and
-/// asks. A run that does not exist is left for the command to refuse.
+/// asks. A run that does not exist, or that the command refuses, is left
+/// for the command to refuse; it checks the whole list before it acts.
 fn approve_runs(
     verb: &str,
     ids: &[i64],
@@ -1478,7 +1479,7 @@ fn approve_runs(
     // A run the command will refuse is refused before anything is asked.
     let refused = target.is_some_and(|t| {
         runs.iter()
-            .any(|r| !t.takes(r.state) || publish::keeps_pr(r, t).is_some())
+            .any(|r| !t.takes(r.state) || publish::refuses(r, t).is_some())
     });
     if runs.len() < ids.len() || runs.is_empty() || refused {
         return Ok(!confirm.dry_run);
@@ -4837,6 +4838,10 @@ fn run_verify(projects: &[String], tags: &[String]) -> Result<()> {
 /// approved changes nothing. `all` takes every approved run instead.
 fn run_close(ids: &[i64]) -> Result<()> {
     let store = Store::open_default()?;
+    // Every id first, so a bad one closes none.
+    for id in ids {
+        dispatch::check_reject(&store.run(*id)?, false)?;
+    }
     for id in ids {
         say(api::act(
             &store,
@@ -5045,6 +5050,10 @@ fn run_publish_approving(
                 target.name()
             )
             .into());
+        }
+        // Refused here for the whole list; `publish` would skip it and go on.
+        if let Some(why) = publish::refuses(&run, target) {
+            return Err(why.into());
         }
         if !runs.iter().any(|r: &store::Run| r.id == run.id) {
             runs.push(run);

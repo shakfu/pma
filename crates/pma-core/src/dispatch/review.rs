@@ -250,12 +250,9 @@ pub fn reject(
 /// The outcome of a run closed with its files left: judged by no one.
 pub const CLOSED_LEFT: &str = "closed; its files were left as they are";
 
-/// Removes a run's worktree and marks it rejected, consuming no attempt: what
-/// `reject` does before a reviewer's judgement is counted. A local edit that
-/// failed verify was counted by verify; one that did not apply was judged by
-/// no one. Returns how many files the change held.
-pub fn discard(store: &Store, run: &mut Run, keep: bool, leave_files: bool) -> Result<usize> {
-    let read = run.state;
+/// Refuses a run that cannot be rejected, before anything is changed. `keep`
+/// accepts git settings the run found changed.
+pub fn check_reject(run: &Run, keep: bool) -> Result<()> {
     if run.state == RunState::PrOpen {
         return Err(format!(
             "run #{} has an open pull request; merge or close it: {}",
@@ -288,6 +285,16 @@ pub fn discard(store: &Store, run: &mut Run, keep: bool, leave_files: bool) -> R
         )
         .into());
     }
+    Ok(())
+}
+
+/// Removes a run's worktree and marks it rejected, consuming no attempt: what
+/// `reject` does before a reviewer's judgement is counted. A local edit that
+/// failed verify was counted by verify; one that did not apply was judged by
+/// no one. Returns how many files the change held.
+pub fn discard(store: &Store, run: &mut Run, keep: bool, leave_files: bool) -> Result<usize> {
+    let read = run.state;
+    check_reject(run, keep)?;
     if run.workspace == Workspace::Clone {
         // Only the recorded change. A patch of the tree as it is now would hold
         // later work too, and reversing it would remove that without a word.

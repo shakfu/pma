@@ -24,3 +24,4 @@ web = ["dep:pma-web"]
 
 [dev-dependencies]
 rusqlite.workspace = true
+sanduk-sandbox.workspace = true

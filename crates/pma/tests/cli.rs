@@ -7782,16 +7782,15 @@ fn verify_runs_the_check_where_a_dispatch_would() {
 /// With `sandbox on`, verify runs confined to its worktree. A check that
 /// writes elsewhere fails and leaves nothing on disk; one that writes the
 /// tree and the temp directory and reads git passes. The escape target is
-/// under `CARGO_TARGET_TMPDIR` because the sandbox grants the temp
-/// directory, which holds the scratch. Off, the default, the same check
-/// writes it.
+/// outside every directory the sandbox grants; see `ungranted_path`. Off,
+/// the default, the same check writes it.
 #[test]
 fn verify_cannot_write_outside_its_worktree() {
     let s = Scratch::new("sandbox");
     let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
-    let outside = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("pma-sandbox-{}", std::process::id()));
+    let outside = ungranted_path(&format!(".pma-sandbox-{}", std::process::id()));
     let _ = fs::remove_file(&outside);
+    let _cleanup = RemovedOnDrop(outside.clone());
     let escape = format!("touch '{}'", outside.display());
 
     env.ok(&["config", "projects.alpha.verify", &escape]);
@@ -7821,6 +7820,35 @@ fn verify_cannot_write_outside_its_worktree() {
     env.ok(&["verify", "alpha"]);
     assert!(outside.exists(), "`sandbox off` runs verify unconfined");
     fs::remove_file(&outside).unwrap();
+}
+
+/// `name` in a directory verify's sandbox does not grant: `CARGO_TARGET_TMPDIR`,
+/// or `$HOME` when the target is under a grant, as in a checkout under `/tmp`
+/// or `~/.cache`. pma grants `/tmp` beside the sandbox's own list.
+fn ungranted_path(name: &str) -> PathBuf {
+    let granted: Vec<PathBuf> = sanduk_sandbox::caches::writable()
+        .into_iter()
+        .chain(fs::canonicalize("/tmp"))
+        .collect();
+    [
+        Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
+        std::env::var_os("HOME").map(PathBuf::from),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|d| fs::canonicalize(d).ok())
+    .find(|d| !granted.iter().any(|g| d.starts_with(g)))
+    .expect("no directory outside the sandbox's grants to write to")
+    .join(name)
+}
+
+/// Removes the file when dropped, so a failed assertion leaves nothing in `$HOME`.
+struct RemovedOnDrop(PathBuf);
+
+impl Drop for RemovedOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// A sandboxed clone run verifies a copy, a worktree whose `.git` is a file

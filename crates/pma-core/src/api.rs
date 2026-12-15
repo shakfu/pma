@@ -80,6 +80,10 @@ pub enum Query {
     JobLog {
         id: i64,
     },
+    /// One workflow instance: its steps, runs, cost and findings.
+    Instance {
+        id: i64,
+    },
     /// `pma help <words>`: a command's own help, as the CLI prints it in
     /// `project`'s directory, under what `%` names.
     Help {
@@ -242,6 +246,7 @@ pub enum View {
         /// What unblocks it: its plan's approval, or what it waits for.
         step: Option<screen::Step>,
     },
+    Instance(Box<InstanceView>),
     Help {
         command: String,
         text: String,
@@ -636,15 +641,110 @@ impl Outcome {
 /// Scans the status view lists.
 pub const SCANS_SHOWN: usize = 10;
 
+/// What a workflow instance did (gh:12): read from its runs, units and
+/// moves, in the order of its revision's graph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstanceView {
+    pub instance: crate::store::WorkflowInstance,
+    /// The revision's worst case for this pass: per unit of input times the
+    /// units it was given. `None` for a revision without one.
+    pub worst: Option<(i64, f64)>,
+    /// Node names in graph order; nodes the revision no longer parses for
+    /// follow in the order their units or runs appear.
+    pub steps: Vec<String>,
+    /// Units each step wrote.
+    pub written: Vec<(String, usize)>,
+    pub runs: Vec<Run>,
+    /// Units that left by the workflow's output.
+    pub findings: Vec<crate::store::WorkflowUnit>,
+    pub now: i64,
+}
+
+fn instance_view(store: &Store, id: i64) -> Result<InstanceView> {
+    let instance = store
+        .workflow_instance(id)?
+        .ok_or_else(|| format!("no workflow instance {id}"))?;
+    let units = store.workflow_units(id)?;
+    let runs: Vec<Run> = store
+        .runs()?
+        .into_iter()
+        .filter(|r| r.workflow_instance == Some(id))
+        .collect();
+    let revision = store
+        .workflow_revisions()?
+        .into_iter()
+        .find(|r| r.revision == instance.revision);
+    let inputs = units.iter().filter(|u| u.node == "@input").count() as i64;
+    let worst = revision.as_ref().and_then(|r| {
+        Some((
+            r.worst_case_runs? * inputs.max(1),
+            r.worst_case_cost? * inputs.max(1) as f64,
+        ))
+    });
+    let flat = revision.as_ref().and_then(|r| {
+        crate::workflow::Document::parse(&r.document)
+            .ok()?
+            .flatten(&instance.workflow)
+            .ok()
+    });
+    let mut steps = flat
+        .as_ref()
+        .map(crate::workflow::topological)
+        .unwrap_or_default();
+    let seen = units
+        .iter()
+        .map(|u| u.node.clone())
+        .chain(runs.iter().filter_map(|r| r.node.clone()));
+    for node in seen {
+        if node != "@input" && !steps.contains(&node) {
+            steps.push(node);
+        }
+    }
+    let written = steps
+        .iter()
+        .map(|n| (n.clone(), units.iter().filter(|u| &u.node == n).count()))
+        .collect();
+    let findings = match &flat {
+        None => Vec::new(),
+        Some(w) => {
+            let out: Vec<usize> = w
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.to == crate::workflow::To::Output)
+                .map(|(i, _)| i)
+                .collect();
+            let left: std::collections::HashSet<String> = store
+                .workflow_moves(id)?
+                .into_iter()
+                .filter(|(_, edge, taken)| *taken && out.contains(edge))
+                .map(|(unit, _, _)| unit)
+                .collect();
+            units.into_iter().filter(|u| left.contains(&u.id)).collect()
+        }
+    };
+    Ok(InstanceView {
+        instance,
+        worst,
+        steps,
+        written,
+        runs,
+        findings,
+        now: crate::dates::now(),
+    })
+}
+
 /// The states the activity tab filters finished runs to, in the order a
-/// key cycles them; `None` is every one. A `done` run changed no files.
-pub const FINISHED: [Option<RunState>; 6] = [
+/// key cycles them; `None` is every one. A `done` run is a workflow step
+/// that changed no files.
+pub const FINISHED: [Option<RunState>; 7] = [
     None,
     Some(RunState::Rejected),
     Some(RunState::Pushed),
     Some(RunState::Merged),
     Some(RunState::Closed),
     Some(RunState::Applied),
+    Some(RunState::Done),
 ];
 
 /// Finished runs the activity tab lists, newest first.
@@ -756,6 +856,7 @@ pub fn portfolio(store: &Store, of: &Selection, all: bool) -> Result<Portfolio> 
             dirty: row.dirty,
             leftover: row.leftover,
             ahead: row.ahead,
+            behind: row.behind,
             deps: row.deps.map(|moves| {
                 let days = |t: i64| (today - dates::day(t)).max(0);
                 rank::Deps {
@@ -1520,6 +1621,7 @@ pub fn query(store: &Store, q: Query) -> Result<View> {
                 step,
             }
         }
+        Query::Instance { id } => View::Instance(Box::new(instance_view(store, id)?)),
         Query::Help {
             words,
             project,
@@ -3063,6 +3165,7 @@ mod tests {
             dirty: 0,
             pma_branches: vec![],
             ahead: None,
+            behind: None,
             last_activity: None,
             ci: crate::scan::Ci::Passing,
             ci_runs: vec![],

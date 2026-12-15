@@ -44,6 +44,26 @@ pub fn prepare(
             clears_clone(state, held)
         )));
     }
+    // A run started behind origin is refused at its push (gh:10).
+    if in_clone {
+        match catch_up(repo) {
+            Upstream::Even => {}
+            Upstream::Pulled { n, branch } => eprintln!(
+                "{project}: pulled {n} commit{} from origin/{branch} first",
+                if n == 1 { "" } else { "s" }
+            ),
+            Upstream::Held(why) => {
+                return Ok(Prepared::Refused(format!(
+                    "{project}: {why}; or dispatch with --worktree"
+                )));
+            }
+            Upstream::Unread(why) => {
+                eprintln!(
+                    "warning: {project}: could not check origin, so the run may start behind it: {why}"
+                );
+            }
+        }
+    }
     // A clone run's `base` is `HEAD`, which publishing requires unmoved; its
     // `start` is the working tree, which may differ.
     let start = in_clone.then(|| working_tree_commit(repo)).transpose()?;
@@ -410,8 +430,10 @@ fn clears_clone(state: RunState, id: i64) -> String {
 /// way, or waiting in review or in its clone's index. A failed one too, since
 /// its agent may have left edits that only a reject reverts.
 pub fn clone_busy(runs: &[Run], repo: &Path) -> Option<i64> {
+    // A pull request took its change out of the clone (gh:11).
     runs.iter()
         .filter(|r| r.repo == repo && r.workspace == Workspace::Clone && !r.state.is_final())
+        .filter(|r| r.state != RunState::PrOpen)
         .map(|r| r.id)
         .next()
 }

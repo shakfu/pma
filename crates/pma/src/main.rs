@@ -987,6 +987,9 @@ enum WorkflowAction {
     },
     /// Print a revision's document, as `pma` read it.
     Show { revision: Option<i64> },
+    /// What an instance did: each step's units, runs, cost and time, its
+    /// runs, its cost against the revision's worst case, and its findings.
+    Status { instance: i64 },
     /// Advance one pass of a workflow over a target, then exit. Nodes a rule
     /// decides run; nodes an agent decides are planned, priced and left for
     /// you to approve by the plan's id.
@@ -4500,6 +4503,14 @@ fn workflow_command(action: Option<WorkflowAction>) -> Result<()> {
             )?);
             Ok(())
         }
+        WorkflowAction::Status { instance } => {
+            let store = Store::open_default()?;
+            print!(
+                "{}",
+                render(api::query(&store, Query::Instance { id: instance })?)
+            );
+            Ok(())
+        }
         WorkflowAction::Show { revision } => {
             let store = Store::open_default()?;
             let found = match revision {
@@ -5527,9 +5538,9 @@ fn render(view: View) -> String {
         ),
         View::RouteDoc { revision } => revision.document,
         // A task in full, as the front ends' detail reads.
-        task @ View::Task { .. } => {
+        task @ (View::Task { .. } | View::Instance(_)) => {
             let pma_core::screen::Body::Detail(d) = pma_core::screen::screen(task).body else {
-                unreachable!("a task is a detail");
+                unreachable!("a task and an instance are details");
             };
             let mut out = format!(
                 "{}  {}\n",

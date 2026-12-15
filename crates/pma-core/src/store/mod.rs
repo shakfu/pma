@@ -203,6 +203,7 @@ mod tests {
             dirty: 3,
             pma_branches: vec![],
             ahead: None,
+            behind: None,
             last_activity: Some(42),
             ci: Ci::Failing(vec!["test".into(), "wheels".into()]),
             ci_runs: vec![(

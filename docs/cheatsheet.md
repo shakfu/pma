@@ -78,7 +78,7 @@ Each step runs the ones before it that the run has not done.
 | `pma commit 4 --subject="..."` | committed in the clone | `m` |
 | `pma push 4` | run's commit pushed | `u` |
 | `pma push --all-approved` | every approved run pushed | `U` |
-| `pma pr 4` | pull request from a branch | `p` |
+| `pma pr 4` | pull request from a branch; a clone run's change leaves the folder until the merge is pulled | `p` |
 | `pma merge 4` / `--fix` | merge the PR / agent resolves conflicts | `M` / `F` |
 
 ## One-shot jobs: `pma run`
@@ -104,6 +104,7 @@ pma job log 7 ; pma job stop 7
 pma watch                           # each agent's tool calls, live
 pma config notify 'osascript -e "on run a" -e "display notification (item 1 of a)" -e "end run" "$PMA_JOB_SUMMARY"'
 pma workflow run review-fix alpha --local --unattended --detach
+pma workflow status 3               # an instance's steps, runs, cost, findings; Enter on it in Activity
 ```
 
 ## Settings worth knowing

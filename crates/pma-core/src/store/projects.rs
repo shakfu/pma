@@ -83,6 +83,8 @@ pub struct ProjectRow {
     /// `pma/` branches that no open run owned at the last scan.
     pub leftover: i64,
     pub ahead: Option<i64>,
+    /// Upstream commits the clone lacks, as of its last fetch.
+    pub behind: Option<i64>,
     pub last_activity: Option<i64>,
     pub ci: Ci,
     /// Each failing workflow's latest failed run, as `(workflow, url)`.
@@ -146,7 +148,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT name, path, tier, scanned_at, has_todo, lint_errors, dirty, ahead,
                     last_activity, ci, ci_detail, deps, deps_detail, deps_at,
-                    leftover, slug, absent_since, d.held_back, d.lock_at, ci_pending
+                    leftover, slug, absent_since, d.held_back, d.lock_at, ci_pending, behind
              FROM projects LEFT JOIN project_deps d ON d.project = projects.name
              ORDER BY name",
         )?;
@@ -171,6 +173,7 @@ impl Store {
                 held_back: r.get(17)?,
                 lock_at: r.get(18)?,
                 ci_pending: r.get::<_, String>(19)?.lines().map(String::from).collect(),
+                behind: r.get(20)?,
                 ci_runs: Vec::new(),
                 faults: Vec::new(),
             })
@@ -318,14 +321,14 @@ impl Store {
                 .count() as i64;
             tx.execute(
                 "INSERT INTO projects (name, path, scanned_at, has_todo, lint_errors, dirty, ahead,
-                                       last_activity, ci, ci_detail, leftover, slug, ci_pending)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14)
+                                       last_activity, ci, ci_detail, leftover, slug, ci_pending, behind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?15)
                  ON CONFLICT (name) DO UPDATE SET
                     path = excluded.path, scanned_at = excluded.scanned_at,
                     has_todo = CASE WHEN ?13 THEN projects.has_todo ELSE excluded.has_todo END,
                     lint_errors = CASE WHEN ?13 THEN projects.lint_errors
                                        ELSE excluded.lint_errors END,
-                    dirty = excluded.dirty, ahead = excluded.ahead,
+                    dirty = excluded.dirty, ahead = excluded.ahead, behind = excluded.behind,
                     last_activity = excluded.last_activity, ci = excluded.ci,
                     ci_detail = excluded.ci_detail,
                     leftover = excluded.leftover, slug = excluded.slug,
@@ -345,6 +348,7 @@ impl Store {
                     f.slug,
                     f.todo_unread,
                     f.ci_pending.join("\n"),
+                    f.behind,
                 ],
             )?;
             save_faults(&tx)?;

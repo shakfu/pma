@@ -56,8 +56,8 @@ pub enum Pick {
         clean: bool,
         /// A conflict fix, which publishes only to its open pull request.
         fixing: bool,
-        /// It edited the project's clone, which publishes by push, never by
-        /// pull request.
+        /// It edited the project's clone, so its pull request, if any, has
+        /// no conflict fix.
         clone: bool,
         /// The agent changed nothing, so there is nothing to approve or
         /// publish: closing is the one step left.
@@ -207,8 +207,10 @@ pub fn fits(act: Act, pick: &Pick) -> bool {
         | Act::ReworkRun
         | Act::RetryRun
         | Act::Merge
-        | Act::FixConflicts => matches!(pick, Pick::Run { state, .. } if run_allows(act, state)),
-        Act::Pr => {
+        | Act::Pr => matches!(pick, Pick::Run { state, .. } if run_allows(act, state)),
+        // The fix rebuilds a worktree run's branch; a clone run's pull
+        // request is fixed by hand.
+        Act::FixConflicts => {
             matches!(pick, Pick::Run { state, clone: false, .. } if run_allows(act, state))
         }
         Act::Stage | Act::Commit | Act::Push => {
@@ -1129,7 +1131,7 @@ fn finished_pane(runs: &[Run], only: Option<RunState>, now: i64) -> Pane {
     let when = |r: &Run| r.published_at.or(r.decided_at).unwrap_or(0);
     let mut shown: Vec<&Run> = runs
         .iter()
-        .filter(|r| r.state.is_final() && r.state != RunState::Done)
+        .filter(|r| r.state.is_final())
         .filter(|r| only.is_none_or(|s| r.state == s))
         .collect();
     shown.sort_by_key(|r| std::cmp::Reverse((when(r), r.id)));
@@ -1169,6 +1171,148 @@ fn finished_pane(runs: &[Run], only: Option<RunState>, now: i64) -> Pane {
         ],
         items,
         empty: "No finished run in this state. Press b for another.",
+    }
+}
+
+/// A workflow instance in full (gh:12): what each step wrote and ran and
+/// spent, its runs, and what it found.
+fn instance_detail(v: &crate::api::InstanceView) -> Detail {
+    let i = &v.instance;
+    let usd = |c: f64| format!("${c:.2}");
+    let spent: f64 = v.runs.iter().filter_map(|r| r.cost_usd).sum();
+    let unknown = v.runs.iter().filter(|r| r.cost_usd.is_none()).count();
+    let unreported = match unknown {
+        0 => String::new(),
+        n => format!(
+            ", {n} run{} reported no cost",
+            if n == 1 { "" } else { "s" }
+        ),
+    };
+    let took = |r: &Run| match (r.dispatched_at, r.ready_at.or(r.decided_at)) {
+        (Some(a), Some(b)) => Some(b - a),
+        _ => None,
+    };
+    let mut fields = vec![
+        ("target".to_string(), i.target.clone()),
+        ("revision".to_string(), i.revision.to_string()),
+        ("started".to_string(), report::ago(v.now - i.started_at)),
+    ];
+    if let Some(at) = i.finished_at {
+        fields.push(("finished".into(), report::ago(v.now - at)));
+    }
+    fields.push((
+        "runs".into(),
+        match v.worst {
+            Some((n, _)) => format!("{} of at most {n}", v.runs.len()),
+            None => v.runs.len().to_string(),
+        },
+    ));
+    fields.push((
+        "cost".into(),
+        match v.worst {
+            Some((_, c)) => format!("{} of a worst case of {}{unreported}", usd(spent), usd(c)),
+            None => format!("{}{unreported}", usd(spent)),
+        },
+    ));
+    if !matches!(i.args.trim(), "" | "{}") {
+        fields.push(("arguments".into(), i.args.clone()));
+    }
+    let mut steps = vec![vec![
+        "STEP".to_string(),
+        "WROTE".into(),
+        "RUNS".into(),
+        "COST".into(),
+        "TIME".into(),
+    ]];
+    for (node, wrote) in &v.written {
+        let mine: Vec<&Run> = v
+            .runs
+            .iter()
+            .filter(|r| r.node.as_deref() == Some(node))
+            .collect();
+        let mut states: Vec<String> = Vec::new();
+        for r in &mine {
+            let name = r.state.name().to_string();
+            if !states.contains(&name) {
+                states.push(name);
+            }
+        }
+        let runs = match mine.len() {
+            0 => "-".to_string(),
+            n => format!("{n} {}", states.join(", ")),
+        };
+        let cost: Option<f64> = mine.iter().filter_map(|r| r.cost_usd).reduce(|a, b| a + b);
+        let time: Option<i64> = mine.iter().filter_map(|r| took(r)).reduce(|a, b| a + b);
+        steps.push(vec![
+            node.clone(),
+            wrote.to_string(),
+            runs,
+            cost.map_or("-".into(), usd),
+            report::duration(time),
+        ]);
+    }
+    let mut sections = vec![("Steps".to_string(), Section::Log, report::table(&steps, ""))];
+    if !v.runs.is_empty() {
+        let mut rows = vec![vec![
+            "RUN".to_string(),
+            "STATE".into(),
+            "STEP".into(),
+            "PROJECT".into(),
+            "COST".into(),
+            "TASK".into(),
+        ]];
+        rows.extend(v.runs.iter().map(|r| {
+            vec![
+                format!("#{}", r.id),
+                r.state.name().into(),
+                r.node.clone().unwrap_or_default(),
+                r.project.clone(),
+                r.cost_usd.map_or("-".into(), usd),
+                r.text.clone(),
+            ]
+        }));
+        sections.push(("Runs".into(), Section::Log, report::table(&rows, "")));
+    }
+    sections.push((
+        "Findings".into(),
+        Section::Log,
+        match v.findings.is_empty() {
+            true => match i.finished_at {
+                None => "None yet.".into(),
+                Some(_) => "None.".into(),
+            },
+            false => v
+                .findings
+                .iter()
+                .map(|u| match &u.project {
+                    Some(p) => format!("{p}: {}", u.data),
+                    None => u.data.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+    ));
+    let outcome = i.outcome.clone().unwrap_or_else(|| "open".into());
+    Detail {
+        title: format!("Workflow instance #{}: {}", i.id, i.workflow),
+        pick: Pick::Instance {
+            id: i.id,
+            workflow: i.workflow.clone(),
+            open: i.finished_at.is_none(),
+        },
+        badge: Some(cell(
+            outcome.clone(),
+            match outcome.as_str() {
+                "open" => Tone::Accent,
+                "finished" => Tone::Good,
+                "failed" => Tone::Bad,
+                _ => Tone::Muted,
+            },
+        )),
+        notice: None,
+        step: None,
+        fields,
+        sections,
     }
 }
 
@@ -1966,6 +2110,7 @@ pub fn screen(view: View) -> Screen {
                 )],
             },
         ),
+        View::Instance(v) => detail(None, None, instance_detail(&v)),
         View::Help { command, text } => detail(
             None,
             None,
@@ -3685,24 +3830,33 @@ mod tests {
         assert!(d.notice.unwrap().contains("waits for your input"));
     }
 
-    /// A clone run publishes by push alone: `publish` refuses it a pull request.
+    /// A clone run may open a pull request (gh:11); its conflicts are fixed
+    /// by hand, so `--fix` is not offered.
     #[test]
-    fn a_clone_run_offers_no_pull_request() {
+    fn a_clone_run_offers_a_pull_request_but_no_conflict_fix() {
         use crate::config::Workspace;
-        let pick = |workspace: Workspace| {
+        let pick = |workspace: Workspace, state: RunState| {
             run_pick(&Run {
-                state: RunState::Approved,
+                state,
                 workspace,
                 ..Default::default()
             })
         };
-        assert!(!fits(Act::Pr, &pick(Workspace::Clone)));
-        assert!(fits(Act::Push, &pick(Workspace::Clone)));
-        assert!(fits(Act::Pr, &pick(Workspace::Worktree)));
+        assert!(fits(Act::Pr, &pick(Workspace::Clone, RunState::Approved)));
+        assert!(fits(Act::Push, &pick(Workspace::Clone, RunState::Approved)));
+        assert!(!fits(
+            Act::FixConflicts,
+            &pick(Workspace::Clone, RunState::PrOpen)
+        ));
+        assert!(fits(
+            Act::FixConflicts,
+            &pick(Workspace::Worktree, RunState::PrOpen)
+        ));
     }
 
     /// Activity lists finished runs newest first, those in one state when
-    /// filtered; a run under way or a `done` node is not finished there.
+    /// filtered; a run under way is not finished there, and a workflow's
+    /// `done` step is (gh:12).
     #[test]
     fn finished_runs_are_listed_newest_first() {
         let run = |id: i64, state: RunState, at: i64| Run {
@@ -3727,8 +3881,9 @@ mod tests {
                 .map(|i| i.cells[0].text.clone())
                 .collect()
         };
-        assert_eq!(ids(None), ["#2", "#3", "#1"]);
+        assert_eq!(ids(None), ["#5", "#2", "#3", "#1"]);
         assert_eq!(ids(Some(RunState::Rejected)), ["#3", "#1"]);
+        assert_eq!(ids(Some(RunState::Done)), ["#5"]);
         assert!(ids(Some(RunState::Merged)).is_empty());
         assert_eq!(
             finished_pane(&runs, Some(RunState::Rejected), 100).title,

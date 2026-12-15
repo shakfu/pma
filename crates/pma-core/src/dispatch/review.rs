@@ -472,7 +472,7 @@ fn older_than_run(run: &Run, paths: &[String]) -> Result<()> {
 /// Takes a clone run's change out of the working tree: the patch in reverse,
 /// which refuses when the files moved on since. Only the working tree: the
 /// index is the user's. Nothing to revert is fine.
-fn revert(run: &Run, patch: Option<&Path>) -> Result<()> {
+pub fn revert(run: &Run, patch: Option<&Path>) -> Result<()> {
     let Some(patch) = patch else {
         return Ok(());
     };
@@ -633,6 +633,16 @@ pub fn fix_conflicts(store: &Store, home: &Path, cfg: &Config, run: &mut Run) ->
         .into());
     }
     let url = run.outcome.clone().unwrap_or_default();
+    // The fix rebuilds a worktree run's branch; a clone run has none here.
+    if run.workspace == Workspace::Clone {
+        return Err(format!(
+            "run #{}'s pull request came from its clone; resolve the conflicts on `{}` \
+             yourself, or close it: {url}",
+            run.id,
+            crate::publish::clone_pr_branch(run)
+        )
+        .into());
+    }
     if !crate::publish::conflicting(&url)? {
         return Err(format!("pull request has no conflicts: {url}").into());
     }

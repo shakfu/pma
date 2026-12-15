@@ -23,6 +23,82 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(out.stdout.trim().to_string())
 }
 
+/// How a clone stands against origin's copy of its branch, fetched now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Upstream {
+    /// Nothing to pull: even or ahead, detached, or no copy of the branch
+    /// on origin.
+    Even,
+    /// Behind and clean: fast-forwarded by `n` commits.
+    Pulled { n: usize, branch: String },
+    /// Behind, and local edits or commits keep it there: why, and the fix.
+    Held(String),
+    /// The fetch failed, so nothing is known: why.
+    Unread(String),
+}
+
+/// Fetches the branch `repo` has checked out and fast-forwards a clean
+/// working tree that is behind it. A run started behind would be pushed
+/// over commits it never saw, and the push is refused (gh:10).
+pub fn catch_up(repo: &Path) -> Upstream {
+    let Ok(branch) = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]) else {
+        return Upstream::Even;
+    };
+    // Detached, or no origin to be behind.
+    if branch == "HEAD" || git(repo, &["remote", "get-url", "origin"]).is_err() {
+        return Upstream::Even;
+    }
+    let remote = format!("refs/remotes/origin/{branch}");
+    let refspec = format!("+refs/heads/{branch}:{remote}");
+    if let Err(e) = git(repo, &["fetch", "--quiet", "origin", &refspec]) {
+        // No branch of that name on origin: nothing to be behind.
+        let e = e.to_string();
+        return match e.contains("couldn't find remote ref") {
+            true => Upstream::Even,
+            false => Upstream::Unread(e),
+        };
+    }
+    let count = |range: &str| {
+        git(repo, &["rev-list", "--count", range])
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let behind = count(&format!("HEAD..{remote}"));
+    if behind == 0 {
+        return Upstream::Even;
+    }
+    let ahead = count(&format!("{remote}..HEAD"));
+    let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+    if ahead > 0 {
+        return Upstream::Held(format!(
+            "{} has {} origin/{branch} lacks and is {} behind it; rebase or merge, then try again",
+            repo.display(),
+            commits(ahead),
+            commits(behind)
+        ));
+    }
+    let dirty = git(repo, &["status", "--porcelain", "--untracked-files=no"])
+        .map(|s| !s.is_empty())
+        .unwrap_or(true);
+    if dirty {
+        return Upstream::Held(format!(
+            "{} is {} behind origin/{branch} and has uncommitted edits; commit or stash them \
+             and `git pull --ff-only`",
+            repo.display(),
+            commits(behind)
+        ));
+    }
+    match git(repo, &unhooked(&["merge", "--ff-only", "--quiet", &remote])) {
+        Ok(_) => Upstream::Pulled { n: behind, branch },
+        Err(e) => Upstream::Held(format!(
+            "{} is {} behind origin/{branch} and could not fast-forward: {e}",
+            repo.display(),
+            commits(behind)
+        )),
+    }
+}
+
 /// `args` with every hook off, for git over a change no person has read: a
 /// hook may run tracked files, as husky's and pre-commit's do.
 pub fn unhooked<'a>(args: &[&'a str]) -> Vec<&'a str> {
@@ -496,6 +572,97 @@ pub fn remove_worktree(repo: &Path, worktree: &Path, branch: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clean clone behind origin is fast-forwarded; one with edits or with
+    /// commits of its own is held, with the fix; an even one is left alone.
+    #[test]
+    fn a_clone_behind_origin_catches_up_when_clean() {
+        let root = std::env::temp_dir().join(format!("pma-catch-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |dir: &Path, args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let (mine, theirs) = (root.join("mine"), root.join("theirs"));
+        sh(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        std::fs::create_dir_all(&mine).unwrap();
+        sh(&mine, &["init", "-q", "-b", "main"]);
+        sh(
+            &mine,
+            &[
+                "remote",
+                "add",
+                "origin",
+                root.join("origin.git").to_str().unwrap(),
+            ],
+        );
+        sh(&mine, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        std::fs::write(mine.join("f"), "1").unwrap();
+        sh(&mine, &["add", "f"]);
+        sh(&mine, &["commit", "-q", "-m", "f"]);
+        sh(&mine, &["push", "-q", "-u", "origin", "main"]);
+        sh(&root, &["clone", "-q", "origin.git", "theirs"]);
+        assert_eq!(catch_up(&mine), Upstream::Even);
+
+        // A merge on GitHub, as another clone pushing.
+        let land = |msg: &str| {
+            sh(&theirs, &["commit", "-q", "--allow-empty", "-m", msg]);
+            sh(&theirs, &["push", "-q", "origin", "main"]);
+        };
+        land("merged");
+        land("merged again");
+        assert_eq!(
+            catch_up(&mine),
+            Upstream::Pulled {
+                n: 2,
+                branch: "main".into()
+            }
+        );
+        assert_eq!(
+            git(&mine, &["rev-parse", "HEAD"]).unwrap(),
+            git(&theirs, &["rev-parse", "HEAD"]).unwrap()
+        );
+
+        land("third");
+        std::fs::write(mine.join("f"), "edited").unwrap();
+        let Upstream::Held(why) = catch_up(&mine) else {
+            panic!("edits hold it");
+        };
+        assert!(
+            why.contains("1 commit behind origin/main") && why.contains("uncommitted"),
+            "{why}"
+        );
+        sh(&mine, &["commit", "-q", "-am", "mine"]);
+        let Upstream::Held(why) = catch_up(&mine) else {
+            panic!("a commit of its own holds it");
+        };
+        assert!(why.contains("1 commit origin/main lacks"), "{why}");
+
+        sh(&mine, &["switch", "-q", "-c", "local-only"]);
+        assert_eq!(catch_up(&mine), Upstream::Even, "no copy on origin");
+        sh(&mine, &["remote", "remove", "origin"]);
+        assert_eq!(catch_up(&mine), Upstream::Even, "no origin");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// `.pma/` is excluded once, in the file the clone and its worktrees
     /// share, after whatever the file already held.

@@ -20,11 +20,17 @@ Upgrading from 0.10:
 
 - The database moves from schema 54 to 55 on first open. It adds `projects.ci_pending`, which the next CI read fills.
 
+- The database moves from schema 56 to 57 on first open. It adds `projects.behind`, which the next scan fills.
+
 - `--apply` is gone. `prune`, `lint --fix`, `lint --ids`, `sync` and `project import`, `forget` and `clone` act; `-d` previews. Commands that cannot be undone ask first, and with no terminal they refuse: a script passes `-y`. `run`'s `--yes` and `--dry-run` are `-y` and `-d`.
 
 - Inside a project directory, a command that names no project acts on that one. Bare `pma` there shows that project; `-A` shows every project.
 
 ### Added
+
+- **Pull requests from clone runs** (gh:11). `pma pr N`, and Pull request in the TUI and web, now publish an approved clone run. pma commits the reviewed change, task ticked, onto the run's base in an index of its own, pushes it as `pma/run-N`, and opens the pull request. The folder's branch, index and other edits are untouched. The change then leaves the working tree, so the folder is clean and free for the next clone run, and the change returns when the merge is pulled. Committing in a separate index, rather than switching the folder to a new branch, leaves uncommitted work where it is. `pma merge --fix` refuses such a pull request; its conflicts are resolved by hand on `pma/run-N`. This replaces hiding the act on clone runs (gh:8).
+
+- **A workflow instance's page** (gh:12). Enter on an instance in Activity, or `pma workflow status <id>`, shows each step's units, runs, cost and time, the instance's runs, its cost against the revision's worst case, and the units that left by its output. A workflow's `done` runs are listed in Finished runs, with their own filter.
 
 - **A palette under the `:` line** (gh:5), in the TUI and web. It lists the commands that apply, grouped under the selected row, the view, anywhere, and `pma` commands. Each entry shows its key, and the act that moves the row on is marked `next`. Typing narrows the list by name or label; `pma` commands match by name only, because their one-liners match most text. Up and Down choose an entry, Enter runs it, and `Tab` puts its name in the line for an argument. History moves to `C-p`/`C-n`; Up and Down still recall once an argument hides the palette. One list in `pma_core::keys::palette` feeds both front ends, so they cannot differ. Moves between rows and panes are left out: their keys are quicker than their names.
 
@@ -110,7 +116,7 @@ Upgrading from 0.10:
 
 - A staged or committed run left "Waiting on you", so a run committed from the web showed only on its project's page. Both now stay there, with commit or push as the next step. (gh:9)
 
-- The web and TUI offered Pull request on a clone run. The job then failed, and the run stayed approved. A clone run publishes only by push, so the act is now hidden for it. (gh:8)
+- A clone run started from the folder as it was, behind origin after a pull request merged on GitHub, and its push was then refused. A clone dispatch now fetches the checked-out branch first. A clean folder behind it is fast-forwarded; one with uncommitted edits or commits of its own is refused, with the fix. `pma merge` pulls the merge into a clean folder on the pull request's base, and `pma status` and the project page show "N behind" against the last fetch. A scan does not fetch: a fetch runs `core.sshCommand` and `url.*` from the clone's config, which dispatch checks first. (gh:10)
 
 - A queued job that could not start showed only "queued", and looked stuck. It now says why. The reasons: a run holds its clone, a job runs in its project, an earlier job goes first, `max_parallel` is used up, a job over every project runs, or no job runner is alive. Opened, it offers one step that frees it, taken with Enter: open what it waits for, push the holding run if approved, raise `max_parallel`, or start a runner (`R`). `s` cancels the job instead. A run whose agent waits for input steps to its pane. The reason comes from the scheduler's own decision, so it cannot disagree with what the runner does. The runner is found alive by the pid in its lock file, not by taking the lock: a held lock would make a starting runner exit. (gh:6)
 

@@ -93,6 +93,9 @@ pub struct Facts {
     pub pma_branches: Vec<String>,
     /// Commits not on the upstream; `None` without an upstream.
     pub ahead: Option<i64>,
+    /// Upstream commits not in the clone, as of its last fetch: a scan does
+    /// not fetch. `None` without an upstream.
+    pub behind: Option<i64>,
     /// Unix time of the newest commit touching a path outside `activity.ignore`.
     pub last_activity: Option<i64>,
     pub ci: Ci,
@@ -170,6 +173,7 @@ impl Facts {
             dirty: 0,
             pma_branches: Vec::new(),
             ahead: None,
+            behind: None,
             last_activity: None,
             ci: Ci::Unknown("offline".into()),
             ci_runs: Vec::new(),
@@ -401,6 +405,7 @@ pub fn scan_project(
         .map(|out| out.lines().map(String::from).collect())
         .unwrap_or_default();
     facts.ahead = status.ahead;
+    facts.behind = status.behind;
     if let (Some(up), None) = (&status.upstream, status.ahead) {
         git.lost(Fact::Unpushed, format!("upstream {up} is gone"));
     }
@@ -445,6 +450,8 @@ struct Status {
     upstream: Option<String>,
     /// Commits not on the upstream; `None` without one, or when it is gone.
     ahead: Option<i64>,
+    /// Upstream commits not here, as `ahead`.
+    behind: Option<i64>,
 }
 
 impl Status {
@@ -458,7 +465,11 @@ impl Status {
                     } else if let Some(up) = h.strip_prefix("branch.upstream ") {
                         s.upstream = Some(up.to_string());
                     } else if let Some(ab) = h.strip_prefix("branch.ab +") {
-                        s.ahead = ab.split(' ').next().and_then(|n| n.parse().ok());
+                        let mut ab = ab.split(' ');
+                        s.ahead = ab.next().and_then(|n| n.parse().ok());
+                        s.behind = ab
+                            .next()
+                            .and_then(|n| n.trim_start_matches('-').parse().ok());
                     }
                 }
                 None if !line.is_empty() => s.changes.push(line.to_string()),
@@ -1395,10 +1406,11 @@ mod tests {
             (s.initial, s.upstream.as_deref(), s.ahead, s.changes.len()),
             (false, Some("origin/main"), Some(2), 1)
         );
+        assert_eq!(s.behind, Some(1), "upstream commits not here");
         let gone = Status::parse("# branch.oid abc\n# branch.upstream origin/main\n");
         assert_eq!((gone.upstream.is_some(), gone.ahead), (true, None));
         let none = Status::parse("# branch.oid abc\n# branch.head main\n");
-        assert_eq!((none.upstream, none.ahead), (None, None));
+        assert_eq!((none.upstream, none.ahead, none.behind), (None, None, None));
         assert!(Status::parse("# branch.oid (initial)\n# branch.head main\n").initial);
     }
 

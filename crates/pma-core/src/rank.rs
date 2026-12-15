@@ -65,6 +65,8 @@ pub struct Project {
     /// `pma/` branches that no open run owns.
     pub leftover: i64,
     pub ahead: Option<i64>,
+    /// Upstream commits the clone lacks, as of its last fetch.
+    pub behind: Option<i64>,
     /// The last `--deps` measurement; `None` if never measured or not
     /// applicable.
     pub deps: Option<Deps>,
@@ -461,6 +463,7 @@ mod tests {
             dirty: 0,
             leftover: 0,
             ahead: Some(0),
+            behind: None,
             deps: None,
         }
     }

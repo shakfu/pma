@@ -126,12 +126,7 @@ pub fn keeps_pr(run: &Run, target: Target) -> Option<String> {
 /// `pr-open`. Nothing is stored on an error.
 pub(crate) fn open_pr(store: &Store, cfg: &Config, run: &mut Run) -> Result<String> {
     if run.workspace == Workspace::Clone {
-        return Err(format!(
-            "run #{} edited its clone on `{}`; `pma push {}` publishes it there. \
-             A pull request needs a worktree run: dispatch with --worktree.",
-            run.id, run.branch, run.id
-        )
-        .into());
+        return open_pr_from_clone(store, cfg, run);
     }
     let (outcome, head) = publish_one(cfg, run)?;
     run.enter(RunState::PrOpen);
@@ -151,6 +146,170 @@ pub(crate) fn open_pr(store: &Store, cfg: &Config, run: &mut Run) -> Result<Stri
             }
         },
     )
+}
+
+/// The branch a clone run's pull request is pushed as.
+pub fn clone_pr_branch(run: &Run) -> String {
+    format!("pma/run-{}", run.id)
+}
+
+/// Opens a pull request for an approved clone run (gh:11). Its change, as
+/// reviewed and with its task ticked, is committed onto `HEAD` in an index
+/// of its own and pushed as `clone_pr_branch`; the checked-out branch, the
+/// index and the user's other edits are untouched. The change then leaves
+/// the working tree, so the merge comes back by a pull, as anyone's would.
+fn open_pr_from_clone(store: &Store, cfg: &Config, run: &mut Run) -> Result<String> {
+    let home = crate::store::state_home()?;
+    crate::dispatch::unchanged_git(run)?;
+    // The commit is built on the base, so a moved HEAD is no obstacle; only
+    // taking the change out is, as for a reject.
+    let moved = git(&run.repo, &["rev-parse", "HEAD"])? != run.base;
+    let tree = crate::dispatch::tree(run)?;
+    if run.approved_tree.as_ref() != Some(&tree) {
+        return Err(format!(
+            "the clone changed after run #{} was approved; read `pma review {}` and \
+             approve it again, or reject it",
+            run.id, run.id
+        )
+        .into());
+    }
+    if which("gh").is_none() {
+        return Err("`pma pr` needs `gh` on PATH; `pma push` pushes without it".into());
+    }
+    let patch = write_patch(&home, run, &tree)?;
+    let dir = home.join("runs").join(run.id.to_string());
+    let index = dir.join("pr.index");
+    let _ = std::fs::remove_file(&index);
+    // Untrimmed: a file's bytes; `g` trims for ids.
+    let raw = |args: &[&str]| -> Result<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&run.repo)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .env("GIT_INDEX_FILE", &index)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+            .into());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let g = |args: &[&str]| raw(args).map(|s| s.trim().to_string());
+    let message = message(cfg, run, None);
+    let built = (|| -> Result<String> {
+        g(&["read-tree", &run.base])?;
+        g(&[
+            "apply",
+            "--cached",
+            "--binary",
+            crate::dispatch::path_arg(&patch)?,
+        ])
+        .map_err(|e| format!("{NO_APPLY}{e}; patch: {}", patch.display()))?;
+        if !crate::dispatch::closes(run).is_empty()
+            && let Ok(text) = raw(&["cat-file", "blob", ":TODO.md"])
+            && let Some(edited) = ticked(run, &text)
+        {
+            let file = dir.join("TODO.md");
+            todo::save(&file, &edited).map_err(|e| format!("{}: {e}", file.display()))?;
+            let blob = g(&["hash-object", "-w", crate::dispatch::path_arg(&file)?])?;
+            g(&[
+                "update-index",
+                "--cacheinfo",
+                &format!("100644,{blob},TODO.md"),
+            ])?;
+        }
+        let tree = g(&["write-tree"])?;
+        g(&["commit-tree", &tree, "-p", &run.base, "-m", &message])
+    })();
+    let _ = std::fs::remove_file(&index);
+    let sha = built?;
+    let branch = clone_pr_branch(run);
+    // A retry after `gh pr create` failed may find the pull request made.
+    let list = |dir: &std::path::Path| {
+        gh_in(
+            dir,
+            &[
+                "pr",
+                "list",
+                "--head",
+                &branch,
+                "--state",
+                "open",
+                "--json",
+                "url",
+                "--jq",
+                ".[0].url // empty",
+            ],
+        )
+    };
+    let open = list(&run.repo)?;
+    let url = if open.is_empty() {
+        // pma's own branch, rebuilt on a retry: forced.
+        git(
+            &run.repo,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("+{sha}:refs/heads/{branch}"),
+            ],
+        )?;
+        let (title, trailers) = message.split_once("\n\n").unwrap_or((&message, ""));
+        gh_in(
+            &run.repo,
+            &[
+                "pr",
+                "create",
+                "--base",
+                &run.default_branch,
+                "--head",
+                &branch,
+                "--title",
+                title,
+                "--body",
+                &pr_body(run, trailers),
+            ],
+        )?
+    } else {
+        open
+    };
+    run.enter(RunState::PrOpen);
+    run.outcome = Some(url.clone());
+    run.pr_head = Some(sha);
+    run.error = None;
+    store.update_run(run)?;
+    if moved {
+        return Ok(format!(
+            "{url}; its change stays in {}: HEAD moved past the run's base, so taking \
+             it out could remove later work",
+            run.repo.display()
+        ));
+    }
+    Ok(match crate::dispatch::revert(run, Some(&patch)) {
+        Ok(()) => format!(
+            "{url}; its change left {}, and returns when the pull request is merged and pulled",
+            run.repo.display()
+        ),
+        Err(e) => {
+            run.error = Some(format!("not taken out of the clone: {e}"));
+            store.update_run(run)?;
+            format!(
+                "{url}; warning: its change is still in {}: {e}",
+                run.repo.display()
+            )
+        }
+    })
 }
 
 /// Takes a run as far as `target`, saving each state it reaches. Returns the
@@ -939,7 +1098,27 @@ pub fn merge(store: &Store, run: &mut Run) -> Result<String> {
     ])?;
     run.enter(RunState::Merged);
     store.update_run(run)?;
-    Ok(format!("pull request merged: {url}"))
+    Ok(format!("pull request merged: {url}{}", pull_merged(run)))
+}
+
+/// Brings the merge into the clone when it has the pull request's base
+/// checked out, so the next clone run starts from it (gh:10); else says
+/// what keeps it out.
+fn pull_merged(run: &Run) -> String {
+    use crate::dispatch::{Upstream, catch_up};
+    let on = crate::dispatch::git(&run.repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    if on.ok().as_deref() != Some(run.default_branch.as_str()) {
+        return String::new();
+    }
+    match catch_up(&run.repo) {
+        Upstream::Even => String::new(),
+        Upstream::Pulled { n, branch } => format!(
+            "; pulled {n} commit{} from origin/{branch} into {}",
+            if n == 1 { "" } else { "s" },
+            run.repo.display()
+        ),
+        Upstream::Held(why) | Upstream::Unread(why) => format!("; not pulled: {why}"),
+    }
 }
 
 /// Moves each `pr-open` run to `merged` when its pull request is merged, or

@@ -481,7 +481,7 @@ function openProject(name, via) {
 // key.
 // Row kinds a detail opens for: a task's description is what the agent is
 // given, so it opens wherever it is listed.
-const OPENABLE = ["run", "job", "scan", "route", "campaign", "task"];
+const OPENABLE = ["run", "job", "scan", "route", "campaign", "task", "instance"];
 
 function opens(pick) {
   return OPENABLE.includes(pick.kind);

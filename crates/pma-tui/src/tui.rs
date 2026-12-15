@@ -1325,6 +1325,7 @@ impl App {
         match pick {
             Pick::Run { id, .. } => Some(Request::Load(Query::Run { id })),
             Pick::Job { id, .. } => Some(Request::Load(Query::JobLog { id })),
+            Pick::Instance { id, .. } => Some(Request::Load(Query::Instance { id })),
             // A task opens in full wherever it is listed: its description is
             // what the agent is given. `o` opens its project.
             Pick::Task {
@@ -4708,6 +4709,20 @@ mod tests {
         assert!(!screen_text(&mut app).contains("cancel job"));
         assert_eq!(app.key("Enter"), None);
         assert!(matches!(app.mode, Mode::Normal), "closed");
+    }
+
+    /// A workflow instance opens to its page (gh:12), as a run or job does.
+    #[test]
+    fn an_instance_opens_to_its_page() {
+        let mut app = App::new();
+        assert_eq!(
+            app.open_pick(Pick::Instance {
+                id: 3,
+                workflow: "review".into(),
+                open: false,
+            }),
+            Some(Request::Load(Query::Instance { id: 3 }))
+        );
     }
 
     /// `#` lists the tags in use, and no scope first; the chosen tag narrows

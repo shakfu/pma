@@ -186,6 +186,7 @@ fn status_cells(states: &[(State, String)], r: &StatusRow) -> Vec<String> {
     let local = [
         (p.dirty > 0).then(|| format!("{} changed", p.dirty)),
         p.ahead.filter(|n| *n > 0).map(|n| format!("{n} ahead")),
+        p.behind.filter(|n| *n > 0).map(|n| format!("{n} behind")),
         (p.leftover > 0).then(|| format!("{} leftover", p.leftover)),
     ]
     .into_iter()
@@ -839,6 +840,7 @@ mod tests {
             dirty: 0,
             leftover: 0,
             ahead: Some(0),
+            behind: None,
             deps: None,
         };
         let busy = Project {
@@ -916,6 +918,7 @@ mod tests {
             dirty: 120,
             leftover: 2,
             ahead: Some(3),
+            behind: Some(4),
             deps: Some(rank::Deps {
                 moves: 153,
                 measured: 0,

@@ -338,6 +338,7 @@ fn route(req: &Request, ctx: &Ctx) -> Response {
                 },
                 Some(Pick::Run { id, .. }) => api::Query::Run { id },
                 Some(Pick::Job { id, .. }) => api::Query::JobLog { id },
+                Some(Pick::Instance { id, .. }) => api::Query::Instance { id },
                 Some(Pick::Task {
                     project, target, ..
                 }) => api::Query::task(&project, &target),

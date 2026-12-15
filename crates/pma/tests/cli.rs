@@ -818,8 +818,6 @@ fn a_clone_run_edits_the_clone_and_waits_for_review() {
     assert!(!success && err.contains("holds run #1"), "{err}");
 
     env.ok(&["review", "1", "--approve"]);
-    let (out, err, success) = env.run(&["pr", "1", "-y"]);
-    assert!(!success && out.contains("--worktree"), "{out}{err}");
     let out = env.ok(&["push", "1", "-y"]);
     assert!(
         out.contains("staged in") && out.contains("committed") && out.contains("pushed"),
@@ -867,6 +865,132 @@ fn a_clone_run_edits_the_clone_and_waits_for_review() {
     assert!(
         detail.contains("rejected") && detail.contains("+two"),
         "{detail}"
+    );
+}
+
+/// A clone run's pull request (gh:11) is one commit of its reviewed change,
+/// task ticked, on its base, pushed as `pma/run-N`. The clone's branch,
+/// index and other edits are untouched; the change leaves the working tree
+/// and the clone is free for the next run. `--fix` is refused: there is no
+/// worktree branch to rebuild.
+#[test]
+fn a_clone_run_opens_a_pull_request_from_its_own_branch() {
+    let s = Scratch::new("clonepr");
+    let (env, origin, alpha) = dispatch_env(&s, &[("claude", FAKE_CLAUDE), ("gh", FAKE_GH_PR)]);
+    env.ok(&["config", "workspace", "clone"]);
+    fs::write(alpha.join("mine.txt"), "my own work\n").unwrap();
+    let head = git_out(&alpha, &["rev-parse", "HEAD"]);
+
+    env.ok(&["dispatch", "alpha:5"]);
+    env.ok(&["review", "1", "--approve"]);
+    let out = env.ok(&["pr", "1", "-y"]);
+    assert!(
+        out.contains("https://github.com/me/alpha/pull/1") && out.contains("returns when"),
+        "{out}"
+    );
+    let args = fs::read_to_string(env.home.join("pr-create-args")).unwrap();
+    assert!(
+        args.contains("--base\nmain\n") && args.contains("--head\npma/run-1\n"),
+        "{args}"
+    );
+    assert_eq!(git_out(&origin, &["show", "pma/run-1:hello.txt"]), "hi\n");
+    assert!(
+        git_out(&origin, &["show", "pma/run-1:TODO.md"]).contains("- [x] add greeting"),
+        "the task is ticked in the commit"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "pma/run-1^"]),
+        head,
+        "one commit on the run's base"
+    );
+    assert!(
+        git_out(&origin, &["show", "--name-only", "--format=", "pma/run-1"])
+            .lines()
+            .all(|f| f != "mine.txt"),
+        "the user's own file is not in it"
+    );
+    assert_eq!(git_out(&alpha, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git_out(&alpha, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "main\n"
+    );
+    assert_eq!(git_out(&alpha, &["status", "--short"]), "?? mine.txt\n");
+    assert!(env.ok(&["review", "1"]).starts_with("#1 pr-open"));
+
+    let (_, err, success) = env.run(&["merge", "1", "--fix"]);
+    assert!(
+        !success && err.contains("resolve the conflicts on `pma/run-1` yourself"),
+        "{err}"
+    );
+    let out = env.ok(&["dispatch", "alpha:7"]);
+    assert!(out.contains("#2 alpha"), "the clone is free: {out}");
+
+    // Your own edit committed since approval: the pull request still opens,
+    // on the run's base, and the change stays rather than risk later work.
+    let base = git_out(&alpha, &["rev-parse", "HEAD"]);
+    env.ok(&["review", "2", "--approve"]);
+    git(&alpha, &["add", "mine.txt"], None);
+    git(&alpha, &["commit", "-qm", "mine"], None);
+    let out = env.ok(&["pr", "2", "-y"]);
+    assert!(
+        out.contains("its change stays in") && out.contains("HEAD moved"),
+        "{out}"
+    );
+    assert_eq!(git_out(&origin, &["rev-parse", "pma/run-2^"]), base);
+    assert_eq!(
+        fs::read_to_string(alpha.join("second.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+/// A clone run starts from origin's latest: a clean clone behind it is
+/// fast-forwarded first, and one with edits is refused with the fix
+/// (gh:10). Before, the run started behind and its push was rejected.
+#[test]
+fn a_clone_run_catches_up_with_origin_first() {
+    let s = Scratch::new("catchup");
+    let (env, origin, alpha) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    // A pull request merged on GitHub: origin moves, the clone does not.
+    git(&s.0, &["clone", "-q", "origin.git", "other"], None);
+    let other = s.0.join("other");
+    let land = |msg: &str| {
+        git(&other, &["commit", "-q", "--allow-empty", "-m", msg], None);
+        git(&other, &["push", "-q", "origin", "main"], None);
+    };
+    land("merged on GitHub");
+
+    let (out, err, success) = env.run(&["dispatch", "alpha:5"]);
+    assert!(success, "{out}{err}");
+    assert!(
+        err.contains("alpha: pulled 1 commit from origin/main first"),
+        "{err}"
+    );
+    assert_eq!(
+        git_out(&alpha, &["rev-parse", "HEAD"]),
+        git_out(&origin, &["rev-parse", "main"]),
+        "the run started from origin's latest"
+    );
+    env.ok(&["review", "1", "--reject", "-y"]);
+
+    land("merged again");
+    fs::write(
+        alpha.join("Makefile"),
+        "test:\n\ttest -f hello.txt\n# mine\n",
+    )
+    .unwrap();
+    let (out, err, success) = env.run(&["dispatch", "alpha:7"]);
+    assert!(!success, "{out}");
+    assert!(
+        err.contains("1 commit behind origin/main and has uncommitted edits")
+            && err.contains("git pull --ff-only")
+            && err.contains("--worktree"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(alpha.join("Makefile")).unwrap(),
+        "test:\n\ttest -f hello.txt\n# mine\n",
+        "the edit is left alone"
     );
 }
 
@@ -5291,6 +5415,16 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
         &plan_id(&out),
     ]);
     assert!(out.contains("nothing left to run"), "{out}");
+    // gh:12: what the instance did, in one place.
+    let status = run(&["workflow", "status", "1"]);
+    assert!(
+        status.starts_with("Workflow instance #1: todo-audit  finished")
+            && status.contains("cost      $0.20 of a worst case of $")
+            && status.contains("claim    1      1 done  $0.10")
+            && status.contains("#2   done   confirm  alpha    $0.10")
+            && status.contains("alpha: {\"evidence\":\"hello.txt:1\""),
+        "{status}"
+    );
     let notes = run(&["note"]);
     assert!(
         notes.contains("TODO.md item looks done: add greeting. hello.txt:1"),

@@ -231,6 +231,7 @@ Watch three numbers:
 |-|-|-|
 | Another command holds the lock | one agent-running command at a time | wait, or `pma job stop` |
 | A queued job does not start | `pma job log <id>` says what it waits for | the `next:` it prints, or `pma job stop <id>`; `Enter` or `s` on the job in the TUI or web |
+| Clone dispatch refuses, behind origin | a merge landed on GitHub, and the folder has edits or commits of its own | commit or stash, `git pull --ff-only`; a clean folder is pulled for you |
 | `stage` refuses | the clone has staged changes | commit or unstage yours first |
 | `stage`/`push` refuses, base moved | you committed since the run | `pma pr 4`, or `pma close 4` and redo |
 | `reject` refuses in the clone | you committed, or edited the same lines | `pma close 4`, revert by hand if needed |

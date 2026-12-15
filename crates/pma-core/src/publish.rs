@@ -585,6 +585,13 @@ pub enum Landed {
 /// opens a pull request for it.
 /// Returns the pull request's URL and the commit pushed to its branch.
 fn publish_one(cfg: &Config, run: &Run) -> Result<(String, String)> {
+    // A loop round's change was read by no one, so neither were the hooks
+    // its tracked files may drive.
+    let unread = run.approved_by.as_deref() == Some(crate::ci_loop::BY);
+    let g = |args: &[&str]| match unread {
+        true => wt_git(run, &crate::dispatch::unhooked(args)),
+        false => wt_git(run, args),
+    };
     let wt = &run.worktree;
     if !wt.is_dir() {
         return Err(format!("{} no longer exists", wt.display()).into());
@@ -596,7 +603,7 @@ fn publish_one(cfg: &Config, run: &Run) -> Result<(String, String)> {
         )
         .into());
     };
-    let head = wt_git(run, &["rev-parse", "HEAD"])?;
+    let head = g(&["rev-parse", "HEAD"])?;
     // Before any publish has committed, an edit since approval is someone's
     // work, so it is refused rather than discarded below.
     if &head == approved_head && &crate::dispatch::tree(run)? != approved {
@@ -611,7 +618,7 @@ fn publish_one(cfg: &Config, run: &Run) -> Result<(String, String)> {
     if which("gh").is_none() {
         return Err("`pma pr` needs `gh` on PATH; `pma push` pushes without it".into());
     }
-    if approved == &wt_git(run, &["rev-parse", &format!("{}^{{tree}}", run.base)])? {
+    if approved == &g(&["rev-parse", &format!("{}^{{tree}}", run.base)])? {
         return Err(format!(
             "nothing to publish: run #{} changed nothing; `pma close {}` or X ends it",
             run.id, run.id
@@ -625,19 +632,16 @@ fn publish_one(cfg: &Config, run: &Run) -> Result<(String, String)> {
     // worktree; the agent's own commits hold whatever their history held,
     // and review showed only the net diff. `-B` also recovers an agent that
     // switched branches.
-    wt_git(
-        run,
-        &[
-            "checkout",
-            "--quiet",
-            "--force",
-            "-B",
-            &run.branch,
-            &run.base,
-        ],
-    )?;
-    wt_git(run, &["read-tree", "--reset", "-u", approved])?;
-    wt_git(run, &["commit", "--quiet", "-m", &message])?;
+    g(&[
+        "checkout",
+        "--quiet",
+        "--force",
+        "-B",
+        &run.branch,
+        &run.base,
+    ])?;
+    g(&["read-tree", "--reset", "-u", approved])?;
+    g(&["commit", "--quiet", "-m", &message])?;
     if !crate::dispatch::closes(run).is_empty() {
         let path = wt.join("TODO.md");
         // The agent controls the worktree, and a symlink would point the
@@ -648,46 +652,40 @@ fn publish_one(cfg: &Config, run: &Run) -> Result<(String, String)> {
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(edited) = ticked(run, &text) {
-            todo::save(&path, &edited).map_err(|e| format!("{}: {e}", path.display()))?;
-            wt_git(run, &["add", "TODO.md"])?;
-            wt_git(run, &["commit", "--quiet", "--amend", "--no-edit"])?;
+            todo::replace(&path, &text, &edited).map_err(|e| format!("{}: {e}", path.display()))?;
+            g(&["add", "TODO.md"])?;
+            g(&["commit", "--quiet", "--amend", "--no-edit"])?;
         }
     }
     // A conflict fix rebuilt the branch, so its push is forced, but only over
     // the tip the fix read: a commit pushed since is refused, not lost.
     let tip_ref = crate::dispatch::pr_tip_ref(run);
-    let lease = wt_git(run, &["rev-parse", "--verify", "--quiet", &tip_ref]).ok();
+    let lease = g(&["rev-parse", "--verify", "--quiet", &tip_ref]).ok();
     // A retry rebuilt its commits, so their ids differ from what an
     // earlier attempt pushed. The same tree there means it pushed, unless
     // that is still the tip a fix read: the same tree on the old base.
     let origin_branch = format!("origin/{}", run.branch);
-    let pushed = wt_git(run, &["fetch", "--quiet", "origin", &run.branch]).is_ok()
-        && wt_git(run, &["rev-parse", &format!("{origin_branch}^{{tree}}")])?
-            == wt_git(run, &["rev-parse", "HEAD^{tree}"])?
-        && lease.as_ref() != Some(&wt_git(run, &["rev-parse", &origin_branch])?);
+    let pushed = g(&["fetch", "--quiet", "origin", &run.branch]).is_ok()
+        && g(&["rev-parse", &format!("{origin_branch}^{{tree}}")])?
+            == g(&["rev-parse", "HEAD^{tree}"])?
+        && lease.as_ref() != Some(&g(&["rev-parse", &origin_branch])?);
     if !pushed {
         match &lease {
-            Some(tip) => wt_git(
-                run,
-                &[
-                    "push",
-                    "--quiet",
-                    "-u",
-                    &format!("--force-with-lease={}:{tip}", run.branch),
-                    "origin",
-                    &run.branch,
-                ],
-            )?,
-            None => wt_git(run, &["push", "--quiet", "-u", "origin", &run.branch])?,
+            Some(tip) => g(&[
+                "push",
+                "--quiet",
+                "-u",
+                &format!("--force-with-lease={}:{tip}", run.branch),
+                "origin",
+                &run.branch,
+            ])?,
+            None => g(&["push", "--quiet", "-u", "origin", &run.branch])?,
         };
     }
     if lease.is_some() {
-        wt_git(run, &["update-ref", "-d", &tip_ref])?;
+        g(&["update-ref", "-d", &tip_ref])?;
     }
-    let head = wt_git(
-        run,
-        &["rev-parse", if pushed { &origin_branch } else { "HEAD" }],
-    )?;
+    let head = g(&["rev-parse", if pushed { &origin_branch } else { "HEAD" }])?;
     // A retry after `gh pr create` failed may find the pull request
     // made anyway.
     let open = gh_in(

@@ -489,8 +489,9 @@ pub fn fix_checks(
             &run.base,
         ],
     )?;
-    wt_git(run, &["read-tree", "--reset", "-u", &tip])?;
-    wt_git(run, &["reset", "--quiet", &run.base])?;
+    // The tree is the last round's, which no person has read.
+    wt_git(run, &unhooked(&["read-tree", "--reset", "-u", &tip]))?;
+    wt_git(run, &unhooked(&["reset", "--quiet", &run.base]))?;
     git(&run.repo, &["update-ref", &pr_tip_ref(run), &tip])?;
     let feedback = format!(
         "CI still fails on this change's pull request. Your previous fix is in the \

@@ -23,6 +23,14 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(out.stdout.trim().to_string())
 }
 
+/// `args` with every hook off, for git over a change no person has read: a
+/// hook may run tracked files, as husky's and pre-commit's do.
+pub fn unhooked<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut all = vec!["-c", "core.hooksPath=/dev/null"];
+    all.extend_from_slice(args);
+    all
+}
+
 /// How long one `git` call outside a scan may take. Longer than a scan's
 /// bound: a push, a fetch or a worktree checkout of a large repository is slow.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(600);

@@ -8854,6 +8854,32 @@ fn a_failed_round_keeps_its_pull_request_and_new_files_are_guarded() {
     assert!(!env.home.join("pr-made").exists(), "{out}");
 }
 
+/// A user's hook that runs a tracked file, as pre-commit's does, does not run
+/// on a loop round's commit: no person read the file the agent wrote.
+#[test]
+fn a_round_commits_with_hooks_off() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Scratch::new("ci-loop-hooks");
+    let agent = LOOP_CLAUDE.replace(
+        "echo hi > hello.txt",
+        "echo hi > hello.txt; printf 'touch \"$PMA_HOME/hook-ran\"\\n' > ci-hook.sh",
+    );
+    assert_ne!(agent, LOOP_CLAUDE);
+    let (env, _) = ci_loop_env(&s, &agent, LOOP_GH);
+    let hook = s.0.join("root/alpha/.git/hooks/pre-commit");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n[ -f ci-hook.sh ] && sh ci-hook.sh\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = env.ok(&["dispatch", "alpha:ci"]);
+    assert!(out.contains("CI passed on"), "{out}");
+    assert!(!env.home.join("hook-ran").exists(), "{out}");
+}
+
 /// A workflow that verify writes is in the tree a round would push, so the
 /// gates read that tree; a non-ASCII name, which git quotes, still counts.
 #[test]

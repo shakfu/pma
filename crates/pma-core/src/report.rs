@@ -325,7 +325,7 @@ fn scope_cell(run: &Run, class: Class) -> String {
             run.scope_error.as_deref().unwrap_or("paths not enumerated")
         );
     };
-    match class.violations(&run.scope, paths) {
+    match class.violations_for(&run.task_key, &run.scope, paths) {
         v if v.is_empty() => format!("{} files, all permitted", paths.len()),
         v => format!(
             "{} of {} files OUTSIDE: {}",

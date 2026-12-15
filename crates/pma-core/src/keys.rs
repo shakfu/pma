@@ -7,6 +7,7 @@
 //! maps from `Tab` and `shiftKey`.
 
 use crate::api::{Action, Query, Selection};
+use crate::config::Integration;
 use crate::report_runs::By;
 use crate::screen::{self, Pick};
 use crate::store::RunState;
@@ -918,6 +919,16 @@ pub fn lookup(key: &str, tab: Tab, pick: &Pick) -> Option<&'static Binding> {
         .copied()
 }
 
+/// `b`'s label under `integration`: `H` names the backend its panes are in.
+pub fn label(b: &Binding, integration: Integration) -> &'static str {
+    match (b.command, integration) {
+        (Command::Act(Act::OpenPane), Integration::Rex) => "open in rex",
+        (Command::Act(Act::OpenPane), Integration::Minos) => "open in minos",
+        (Command::Act(Act::OpenPane), Integration::None) => "open pane",
+        _ => b.label,
+    }
+}
+
 /// The bindings that apply on `tab`, for a help screen.
 pub fn on_tab(tab: Tab) -> Vec<&'static Binding> {
     BINDINGS
@@ -1320,6 +1331,23 @@ pub fn resolve<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `H` names the configured backend; other labels do not change.
+    #[test]
+    fn open_pane_names_the_backend() {
+        let h = BINDINGS
+            .iter()
+            .find(|b| b.command == Command::Act(Act::OpenPane))
+            .unwrap();
+        assert_eq!(label(h, Integration::Herdr), "open in herdr");
+        assert_eq!(label(h, Integration::HerdrApp), "open in herdr");
+        assert_eq!(label(h, Integration::Rex), "open in rex");
+        assert_eq!(label(h, Integration::Minos), "open in minos");
+        assert_eq!(label(h, Integration::None), "open pane");
+        for b in BINDINGS.iter().filter(|b| b.command != h.command) {
+            assert_eq!(label(b, Integration::Rex), b.label);
+        }
+    }
 
     /// Every action a front end may take has a key, so no front end can do
     /// what the other has no key for.

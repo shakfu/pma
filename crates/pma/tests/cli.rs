@@ -884,12 +884,17 @@ fn push_approves_and_pushes_clean_runs() {
     assert!(git_out(&alpha, &["status", "--short"]).is_empty());
 
     // Green at the base and green at the head proves nothing for specified
-    // work, so this one waits.
+    // work, so this one waits, and the job says it did not push.
     env.ok(&["scan", "--offline"]);
-    let out = env.ok(&["dispatch", "alpha:7", "--push"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:7", "--push"]);
     assert!(
         out.contains("waits in `pma review`") && out.contains("base already passed"),
         "{out}"
+    );
+    assert!(!success, "{out}{err}");
+    assert!(
+        err.contains("1 run(s) asked to push wait in `pma review`"),
+        "{err}"
     );
     assert_eq!(
         fs::read_to_string(alpha.join("second.txt")).unwrap(),
@@ -945,6 +950,18 @@ fn a_list_with_a_refused_run_acts_on_none() {
         git_out(&origin, &["rev-parse", "main"]),
         main,
         "nothing pushed"
+    );
+
+    // `--all-approved` leaves the loop's approval out of what it asks about,
+    // so it still asks; listed, it skipped the question and pushed #1.
+    let out = env.ok(&["push", "--all-approved", "-d"]);
+    assert!(out.contains("#1 alpha:") && !out.contains("#2 alpha:"), "{out}");
+    let (_, err, ok) = env.run(&["push", "--all-approved"]);
+    assert!(!ok && err.contains("no terminal to ask on"), "{err}");
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "nothing pushed unasked"
     );
 }
 
@@ -1351,6 +1368,24 @@ fn a_conflict_fix_stays_with_its_pull_request() {
     assert_eq!(git_out(&origin, &["rev-parse", "main"]), main);
     assert_eq!(git_out(&alpha, &["diff", "--cached"]), "");
 
+    // Named beside another run, it stops the push before either, unasked.
+    git(&alpha, &["pull", "-q", "--ff-only"], None);
+    env.ok(&["dispatch", "alpha:7"]);
+    env.ok(&["review", "2", "--approve"]);
+    let (out, err, success) = env.run(&["push", "2", "1"]);
+    assert!(
+        !success && format!("{out}{err}").contains("`pma pr 1` updates it"),
+        "{out}{err}"
+    );
+    assert_eq!(git_out(&origin, &["rev-parse", "main"]), main);
+    assert!(env.ok(&["review", "2"]).starts_with("#2 approved"));
+    // `--all-approved` leaves it out of what it asks about.
+    let out = env.ok(&["push", "--all-approved", "-d"]);
+    assert!(
+        out.contains("#2 alpha") && !out.contains("#1 alpha"),
+        "{out}"
+    );
+
     // Rejecting drops the fix alone: the task is held and no attempt charged.
     let out = env.ok(&["review", "1", "--reject", "-y"]);
     assert!(
@@ -1715,6 +1750,114 @@ fn a_run_with_no_record_is_not_reverted() {
     assert!(alpha.join("hello.txt").exists());
     env.ok(&["close", "1", "-y"]);
     assert!(alpha.join("hello.txt").exists());
+}
+
+/// An agent that empties `.gitignore`: files it hid now read as the run's.
+const UNIGNORING_CLAUDE: &str = r#"#!/bin/sh
+echo hi > hello.txt
+: > .gitignore
+echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","total_cost_usd":0.1}'
+"#;
+
+/// A reject deletes no file older than the run, though a narrowed
+/// `.gitignore` puts it in the run's change.
+#[test]
+fn a_reject_keeps_files_a_narrowed_gitignore_exposed() {
+    let s = Scratch::new("rejectignored");
+    let (env, _, alpha) = dispatch_env(&s, &[("claude", UNIGNORING_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    fs::write(alpha.join(".gitignore"), ".env\n").unwrap();
+    git(&alpha, &["add", ".gitignore"], None);
+    git(&alpha, &["commit", "-qm", "ignore .env"], None);
+    let secret = alpha.join(".env");
+    fs::write(&secret, "TOKEN=mine\n").unwrap();
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&secret)
+        .unwrap()
+        .set_modified(an_hour_ago)
+        .unwrap();
+
+    env.ok(&["dispatch", "alpha:5"]);
+    assert!(env.ok(&["review", "1"]).contains(".env"));
+    let (_, err, success) = env.run(&["review", "1", "--reject", "-y"]);
+    assert!(
+        !success && err.contains("older than the run") && err.contains(".env"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "TOKEN=mine\n");
+    assert!(alpha.join("hello.txt").exists());
+    env.ok(&["close", "1", "-y"]);
+    assert!(secret.exists());
+}
+
+/// An edit made in the clone between attempts is the user's: a rework's
+/// record holds it, but a reject refuses to take it out.
+#[test]
+fn a_reject_keeps_edits_made_between_attempts() {
+    let s = Scratch::new("rejectbetween");
+    let (env, _, alpha) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    env.ok(&["dispatch", "alpha:5"]);
+    fs::write(alpha.join("mine.txt"), "mine\n").unwrap();
+    env.ok(&["review", "1", "--rework", "once more"]);
+    assert!(env.ok(&["review", "1"]).contains("mine.txt"));
+
+    let (_, err, success) = env.run(&["review", "1", "--reject", "-y"]);
+    assert!(
+        !success && err.contains("while no agent ran") && err.contains("mine.txt"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(alpha.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(alpha.join("hello.txt").exists());
+
+    // With nothing edited between attempts, a reworked run reverts.
+    env.ok(&["close", "1", "-y"]);
+    fs::remove_file(alpha.join("mine.txt")).unwrap();
+    fs::remove_file(alpha.join("hello.txt")).unwrap();
+    env.ok(&["dispatch", "alpha:5"]);
+    env.ok(&["review", "2", "--rework", "once more"]);
+    env.ok(&["review", "2", "--reject", "-y"]);
+    assert!(!alpha.join("hello.txt").exists());
+}
+
+/// Verify runs the agent's code; a git setting it writes fails the run as
+/// one the agent wrote does.
+#[test]
+fn a_git_setting_added_by_verify_fails_the_run() {
+    let s = Scratch::new("verifygit");
+    let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&[
+        "config",
+        "projects.alpha.verify",
+        "git config filter.y.clean cat && test -f hello.txt",
+    ]);
+    let out = env.ok(&["dispatch", "alpha:5"]);
+    assert!(out.contains("0 ready, 1 failed"), "{out}");
+    let (out, err, _) = env.run(&["review", "1"]);
+    let shown = format!("{out}{err}");
+    assert!(
+        shown.contains("hooks or git settings changed since run #1 was dispatched")
+            && shown.contains("  + config filter.y.clean "),
+        "{shown}"
+    );
+    let (_, err, ok) = env.run(&["dispatch", "alpha:7"]);
+    assert!(!ok && err.contains("and they are still in"), "{err}");
+}
+
+/// An unknown id is refused before any named run is closed.
+#[test]
+fn close_refuses_an_unknown_id_before_closing_any() {
+    let s = Scratch::new("closeunknown");
+    let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    env.ok(&["dispatch", "alpha:5"]);
+    let (_, _, success) = env.run(&["close", "1", "999"]);
+    assert!(!success);
+    assert!(env.ok(&["review", "1"]).starts_with("#1 ready"));
 }
 
 /// A herdr server on a socket, speaking the protocol as 0.9.5 does: one
@@ -2690,7 +2833,7 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
     env.ok(&["config", "integration", "minos"]);
     env.ok(&["config", "workspace", "clone"]);
     let (out, err, success) = with_minos(&env, &["dispatch", "alpha:5", "--push"]);
-    assert!(success, "{out}{err}");
+    assert!(!success && err.contains("asked to push wait"), "{out}{err}");
     assert!(
         out.contains("waits in `pma review`") && out.contains("denied 1 action"),
         "{out}"
@@ -2724,7 +2867,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","t
     let s = Scratch::new("denied");
     let (env, origin, _) = dispatch_env(&s, &[("claude", DENIED_CLAUDE)]);
     env.ok(&["config", "workspace", "clone"]);
-    let out = env.ok(&["dispatch", "alpha:5", "--push"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:5", "--push"]);
+    assert!(!success && err.contains("asked to push wait"), "{out}{err}");
     assert!(
         out.contains("waits in `pma review`") && out.contains("denied 1 action"),
         "{out}"
@@ -8844,6 +8988,44 @@ fn a_fix_ci_run_loops_on_its_pull_request_until_checks_pass() {
     );
 }
 
+/// `--push` on a fix-CI task loops like a plain dispatch and ends at the
+/// green pull request: nothing reaches the default branch. Where the loop is
+/// refused, the run waits for review and the job fails, so a front end shows
+/// that nothing was pushed.
+#[test]
+fn push_on_a_fix_ci_task_ends_at_a_green_pull_request() {
+    let s = Scratch::new("ci-loop-push");
+    let (env, origin) = ci_loop_env(&s, LOOP_CLAUDE, LOOP_GH);
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    let out = env.ok(&["dispatch", "alpha:ci", "--push"]);
+    assert!(
+        out.contains("CI passed on https://github.com/me/alpha/pull/1"),
+        "{out}"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "main is untouched"
+    );
+    assert!(env.ok(&["review", "1"]).contains("pr-open"));
+
+    let s = Scratch::new("ci-loop-push-write");
+    let gh = LOOP_GH.replace("echo read ;;", "echo write ;;");
+    let (env, origin) = ci_loop_env(&s, LOOP_CLAUDE, &gh);
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:ci", "--push"]);
+    assert!(!success, "{out}{err}");
+    assert!(
+        out.contains("waits in `pma review`: no CI loop: its workflows get a `write`"),
+        "{out}"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "main is untouched"
+    );
+}
+
 /// A loop out of rounds leaves the pull request open with why, and charges
 /// the task one attempt. A repository whose workflows get a token that can
 /// write does not loop, and its run waits for review as before.
@@ -8998,6 +9180,8 @@ fn a_round_cut_short_leaves_nothing_approved() {
 
 /// A workflow that verify writes is in the tree a round would push, so the
 /// gates read that tree; a non-ASCII name, which git quotes, still counts.
+/// A fix-CI run may edit a workflow, so the class does not object; the
+/// workflow's write permission does.
 #[test]
 fn a_workflow_written_by_verify_stops_the_round() {
     let s = Scratch::new("ci-loop-verify-writes");
@@ -9008,11 +9192,48 @@ fn a_workflow_written_by_verify_stops_the_round() {
     let out = env.ok(&["dispatch", "alpha:ci"]);
     assert!(out.contains("round 1: waits in `pma review`"), "{out}");
     assert!(
-        out.contains("it edits CI: .github/workflows/\u{fc}.yml"),
+        out.contains(
+            "its .github/workflows/\u{fc}.yml gives a round's code `permissions: write-all`"
+        ),
         "{out}"
     );
+    assert!(!out.contains("outside class B"), "{out}");
+    assert!(!env.home.join("pr-made").exists(), "{out}");
+}
+
+/// A round may edit a workflow that gets no secret and no write token. Its
+/// pull request goes green and says which workflows it edited, since those
+/// checks may be the ones that passed. Other `.github/` files still stop a
+/// round.
+#[test]
+fn a_round_may_edit_a_workflow_and_says_so() {
+    let s = Scratch::new("ci-loop-edits-workflow");
+    let edits = LOOP_CLAUDE.replace(
+        "echo hi > hello.txt",
+        "echo hi > hello.txt; printf 'on:\\n  push:\\n  pull_request:\\njobs:\\n  test:\\n    runs-on: x\\n' > .github/workflows/ci.yml",
+    );
+    let (env, _) = ci_loop_env(&s, &edits, LOOP_GH);
+    let out = env.ok(&["dispatch", "alpha:ci"]);
     assert!(
-        out.contains("outside class B: .github/workflows/\u{fc}.yml"),
+        out.contains("after 2 round(s), with workflows it edited: .github/workflows/ci.yml"),
+        "{out}"
+    );
+    let shown = env.ok(&["review", "1"]);
+    assert!(
+        shown.contains("pr-open") && shown.contains("read them before `pma merge 1`"),
+        "{shown}"
+    );
+
+    let s = Scratch::new("ci-loop-edits-owners");
+    let owners = LOOP_CLAUDE.replace(
+        "echo hi > hello.txt",
+        "echo hi > hello.txt; echo '* @me' > .github/CODEOWNERS",
+    );
+    let (env, _) = ci_loop_env(&s, &owners, LOOP_GH);
+    let out = env.ok(&["dispatch", "alpha:ci"]);
+    assert!(
+        out.contains("round 1: waits in `pma review`")
+            && out.contains("it edits CI: .github/CODEOWNERS"),
         "{out}"
     );
     assert!(!env.home.join("pr-made").exists(), "{out}");

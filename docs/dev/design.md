@@ -262,7 +262,7 @@ Tiers, settings and notes are edited through `pma` commands, not a text editor.
 
 Notes are portfolio-wide, with no project field: a note about one project belongs in its repo. `pma note add`, `pma note edit <id>`, `pma note rm <id>`, and `pma note` to list.
 
-Schema changes are applied in order on open, inside one transaction, from the file's `user_version`.
+Schema changes are applied in order on open, inside one transaction, from the file's `user_version`. Steps that edit `settings.toml` run after it is loaded, from their own level in `settings_level`, which rises only once they all succeed.
 
 ## Configuration
 

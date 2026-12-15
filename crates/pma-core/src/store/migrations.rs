@@ -1,6 +1,6 @@
 use super::*;
 
-const VERSION: i64 = 55;
+const VERSION: i64 = 56;
 
 const SCHEMA: &str = "
 CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -477,6 +477,11 @@ ALTER TABLE runs ADD COLUMN ci_before TEXT;
 ALTER TABLE runs ADD COLUMN ci_verdict TEXT;
 ";
 
+/// Version 56. The schema version `migrate_settings` last ran from start to
+/// end. It is apart from `user_version`, which is committed before the
+/// settings steps run: a step that failed would otherwise not run again.
+const SETTINGS_LEVEL: &str = "CREATE TABLE IF NOT EXISTS settings_level (level INTEGER NOT NULL);";
+
 /// Version 53. The commit pma pushed to a run's pull request.
 const PR_HEAD: &str = "ALTER TABLE runs ADD COLUMN pr_head TEXT;";
 
@@ -774,8 +779,8 @@ const SLUG: &str = "
 ALTER TABLE projects ADD COLUMN slug TEXT;
 ";
 
-/// Brings the schema at `path` up to `VERSION`; returns the version it had.
-pub(super) fn migrate(conn: &Connection, path: &Path) -> Result<i64> {
+/// Brings the schema at `path` up to `VERSION`.
+pub(super) fn migrate(conn: &Connection, path: &Path) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     match version {
         0..VERSION => {
@@ -835,6 +840,7 @@ pub(super) fn migrate(conn: &Connection, path: &Path) -> Result<i64> {
                 PR_HEAD,
                 MINOS_BACKEND,
                 CI_PENDING,
+                SETTINGS_LEVEL,
             ];
             let tx = conn.unchecked_transaction()?;
             for step in &steps[version as usize..] {
@@ -865,6 +871,9 @@ pub(super) fn migrate(conn: &Connection, path: &Path) -> Result<i64> {
                     seed_agent(&tx, &w)?;
                 }
             }
+            // The settings steps from here on are still to run.
+            tx.execute_batch("DELETE FROM settings_level")?;
+            tx.execute("INSERT INTO settings_level (level) VALUES (?1)", [version])?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -877,10 +886,24 @@ pub(super) fn migrate(conn: &Connection, path: &Path) -> Result<i64> {
             .into());
         }
     }
-    Ok(version)
+    Ok(())
 }
 
 impl Store {
+    /// Runs the settings steps not yet run to the end, then records that
+    /// they have been.
+    pub(super) fn settle_settings(&self) -> Result<()> {
+        let level: i64 = self
+            .conn
+            .query_row("SELECT level FROM settings_level", [], |r| r.get(0))?;
+        if level < VERSION {
+            self.migrate_settings(level)?;
+            self.conn
+                .execute("UPDATE settings_level SET level = ?1", [VERSION])?;
+        }
+        Ok(())
+    }
+
     /// The migrations that change `settings.toml`, run once it is loaded.
     pub(super) fn migrate_settings(&self, version: i64) -> Result<()> {
         // After the file is read, so the seed is written to it and survives
@@ -1627,6 +1650,40 @@ mod tests {
             Worker::claude().interactive_args,
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A settings step that could not run, here for a broken settings.toml,
+    /// runs on the next open: the schema was already upgraded by the first.
+    #[test]
+    fn a_settings_step_that_failed_runs_again() {
+        let dir = scratch("settings-level");
+        let path = dir.join("p.db");
+        let file = path.with_file_name(crate::settings::FILE);
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .change_settings(|doc| crate::settings::set_config(doc, "minos.enabled", "on"))
+                .unwrap();
+            store
+                .conn
+                .execute_batch("ALTER TABLE projects DROP COLUMN ci_pending;")
+                .unwrap();
+            store.conn.pragma_update(None, "user_version", 53).unwrap();
+        }
+        let good = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{good}\n[[[\n")).unwrap();
+        assert!(Store::open(&path).is_err());
+        std::fs::write(&file, good).unwrap();
+        let store = Store::open(&path).unwrap();
+        let rows = store.config_rows().unwrap();
+        let get = |k: &str| {
+            rows.iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("minos.enabled"), None);
+        assert_eq!(get("integration"), Some("minos"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

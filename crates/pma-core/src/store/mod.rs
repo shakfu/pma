@@ -109,13 +109,13 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         // Other commands may write while a session runs agents.
         conn.busy_timeout(Duration::from_secs(5))?;
-        let version = migrate(&conn, path)?;
+        migrate(&conn, path)?;
         let store = Store {
             conn,
             settings: path.with_file_name(crate::settings::FILE),
         };
         store.load_settings()?;
-        store.migrate_settings(version)?;
+        store.settle_settings()?;
         Ok(store)
     }
 

@@ -955,7 +955,10 @@ fn a_list_with_a_refused_run_acts_on_none() {
     // `--all-approved` leaves the loop's approval out of what it asks about,
     // so it still asks; listed, it skipped the question and pushed #1.
     let out = env.ok(&["push", "--all-approved", "-d"]);
-    assert!(out.contains("#1 alpha:") && !out.contains("#2 alpha:"), "{out}");
+    assert!(
+        out.contains("#1 alpha:") && !out.contains("#2 alpha:"),
+        "{out}"
+    );
     let (_, err, ok) = env.run(&["push", "--all-approved"]);
     assert!(!ok && err.contains("no terminal to ask on"), "{err}");
     assert_eq!(

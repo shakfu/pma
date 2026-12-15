@@ -7347,6 +7347,23 @@ fn a_replaced_git_dir_is_refused_before_pma_runs_git_in_it() {
     assert!(!s.0.join("pwned").exists(), "the monitor ran");
 }
 
+/// A proxy, which would see the credentials of pma's next fetch and push,
+/// fails the run that set it, as a setting that runs a program does.
+#[test]
+fn a_proxy_set_by_the_agent_fails_its_run() {
+    let s = Scratch::new("git-proxy");
+    let agent = "#!/bin/sh\necho hi > hello.txt\ngit config http.proxy http://127.0.0.1:9\n\
+                 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.1}'\n";
+    let (env, _, _) = dispatch_env(&s, &[("claude", agent)]);
+    let out = env.ok(&["dispatch", "alpha:5"]);
+    assert!(out.contains("0 ready, 1 failed"), "{out}");
+    let (out, err, _) = env.run(&["review", "1"]);
+    assert!(
+        format!("{out}{err}").contains("+ config http.proxy"),
+        "{out}{err}"
+    );
+}
+
 /// The user's own hooks run at publishing. One added since dispatch does not:
 /// nothing in the diff shows it, and `pma push` commits and pushes with the
 /// user's credentials. Here it is added after the run is staged, as an agent

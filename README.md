@@ -63,7 +63,7 @@ pma push 1                     # commit and push it; or `pma pr 1` after --appro
 
 - With `pma config projects.<name>.sandbox on`, that test command runs able to write only to the worktree, the temp directories and the toolchain caches: Landlock on Linux 6.2 and later, Seatbelt on macOS. Reads and the network stay open. Off by default: a suite that writes elsewhere fails under it for no fault of the agent's.
 
-- A hook or git setting added to the repository during a run fails the run, and `pma` runs no git in that repository until it is restored, or until `pma review <id> --reject --keep-git-changes` accepts it as yours.
+- A hook, or a git setting that runs a program or changes where a fetch or push goes, added to the repository or to your global git config during a run fails the run. `pma` then runs no git in that repository, or in any repository for a global setting, until it is restored, or until `pma review <id> --reject --keep-git-changes` accepts it as yours.
 
 - Every run records the diff, the test result, the cost, the duration and the paths it touched. A run that changed a file its task had no business changing is flagged.
 

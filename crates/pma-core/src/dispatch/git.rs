@@ -9,6 +9,11 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false"])
+        // A submodule's config and hooks are in no snapshot, and `ext::`
+        // runs a command as a transport.
+        .args(["-c", "fetch.recurseSubmodules=false"])
+        .args(["-c", "push.recurseSubmodules=no"])
+        .args(["-c", "protocol.ext.allow=never"])
         .args(args);
     let what = args.join(" ");
     let out = crate::scan::bounded(cmd, GIT_TIMEOUT).map_err(|e| format!("git {what}: {e}"))?;
@@ -73,7 +78,11 @@ pub(super) fn changes(then: &str, now: &str) -> Option<String> {
     if then == now {
         return None;
     }
-    let (then, now): (Vec<&str>, Vec<&str>) = (then.lines().collect(), now.lines().collect());
+    let now = comparable(then, now);
+    let then: Vec<&str> = then.lines().collect();
+    if then == now {
+        return None;
+    }
     let lines: Vec<String> = then
         .iter()
         .filter(|l| !now.contains(l))
@@ -98,12 +107,12 @@ pub fn clone_unchanged(store: &Store, repo: &Path) -> Result<()> {
 
 /// `clone_unchanged` over runs already read, for a caller checking many
 /// repositories.
+/// A changed global setting holds every repository, since each reads it.
 pub fn clone_held(runs: &[Run], repo: &Path) -> Result<()> {
     let found: Vec<&Run> = runs
         .iter()
         .filter(|r| {
-            r.repo == repo
-                && !r.state.is_final()
+            !r.state.is_final()
                 && r.git_snapshot.is_some()
                 && r.error.as_deref().is_some_and(|e| e.contains(GIT_CHANGED))
         })
@@ -112,8 +121,21 @@ pub fn clone_held(runs: &[Run], repo: &Path) -> Result<()> {
         return Ok(());
     }
     let now = snapshot_in(repo, repo)?;
+    let global = |snapshot: &str| -> String {
+        let lines: Vec<&str> = std::iter::once(SNAPSHOT)
+            .chain(snapshot.lines().filter(|l| l.starts_with("global ")))
+            .collect();
+        lines.join("\n")
+    };
     for run in found {
-        if let Some(changes) = changes(run.git_snapshot.as_deref().unwrap_or_default(), &now) {
+        let then = run.git_snapshot.as_deref().unwrap_or_default();
+        let changed = match run.repo == repo {
+            true => changes(then, &now),
+            // A snapshot from before `snapshot 2` read no global settings.
+            false if then.starts_with(SNAPSHOT) => changes(&global(then), &global(&now)),
+            false => None,
+        };
+        if let Some(changes) = changed {
             return Err(format!(
                 "{GIT_CHANGED}{} was dispatched, and they are still in {}:\n{changes}\n\
                  pma runs no git there until they are restored. If you made these changes, \
@@ -170,8 +192,10 @@ pub fn own_gitdir(run: &Run) -> Result<()> {
 /// each repository setting that names a command or rewrites a URL, by a hash
 /// of its value, since a URL may carry a token. Publishing compares it with the one
 /// taken at dispatch. Hooks that run tracked files, such as husky's scripts or
-/// a `.pre-commit-config.yaml`, run what the reviewer approved in the diff.
-/// Global and system settings are the user's, so they are left out.
+/// a `.pre-commit-config.yaml`, run what the reviewer approved in the diff;
+/// a fix-CI round has no reviewer, so its git runs `unhooked`. Global
+/// settings count as well: an agent runs as the user and can write
+/// `~/.gitconfig`. System settings need root, so they are left out.
 pub fn git_snapshot(run: &Run) -> Result<String> {
     if run.workspace == Workspace::Clone {
         return snapshot_in(&run.repo, &run.repo);
@@ -185,7 +209,7 @@ pub fn git_snapshot(run: &Run) -> Result<String> {
 pub(super) fn snapshot_in(repo: &Path, dir: &Path) -> Result<String> {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut lines = Vec::new();
+    let mut lines = vec![SNAPSHOT.to_string()];
     let hooks = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
@@ -217,24 +241,64 @@ pub(super) fn snapshot_in(repo: &Path, dir: &Path) -> Result<String> {
     }
     // NUL-separated scope and entry, each entry `key\nvalue`.
     let listing = git(dir, &["config", "--list", "--show-scope", "-z"])?;
-    let mut settings: Vec<(String, String)> = Vec::new();
+    let mut settings: Vec<(&str, String, String)> = Vec::new();
     let mut fields = listing.split('\0');
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-        if matches!(scope, "local" | "worktree") && runs_or_redirects(key) {
-            settings.push((key.to_string(), value.to_string()));
+        let kind = match scope {
+            "local" | "worktree" => "config",
+            "global" => "global",
+            _ => continue,
+        };
+        if runs_or_redirects(key) {
+            settings.push((kind, key.to_string(), value.to_string()));
         }
     }
     settings.sort();
-    for (key, value) in settings {
-        lines.push(format!("config {key} {}", hash_text(repo, &value)?));
+    for (kind, key, value) in settings {
+        lines.push(format!("{kind} {key} {}", hash_text(repo, &value)?));
     }
     Ok(lines.join("\n"))
 }
 
-/// A setting that names a program for git to run, or changes where a push
-/// goes. Keys arrive with section and name lowercased.
+/// The first line of a snapshot that reads global settings and the keys
+/// `redirects` adds. One without it was taken by an older pma, and is
+/// compared with what that pma read.
+const SNAPSHOT: &str = "snapshot 2";
+
+/// `now`, a current snapshot, cut to what a snapshot like `then` reads.
+fn comparable<'a>(then: &str, now: &'a str) -> Vec<&'a str> {
+    let old = !then.starts_with(SNAPSHOT);
+    now.lines()
+        .filter(|l| {
+            !old || l.starts_with("hook ")
+                || l.strip_prefix("config ")
+                    .and_then(|r| r.split(' ').next())
+                    .is_some_and(runs_a_program)
+        })
+        .collect()
+}
+
+/// A setting that names a program for git to run, or changes where a fetch
+/// or push goes or how it is checked. Keys arrive with section and name
+/// lowercased.
 fn runs_or_redirects(key: &str) -> bool {
+    runs_a_program(key) || redirects(key)
+}
+
+/// Settings a `snapshot 2` reads beyond `runs_a_program`: every remote's URL,
+/// proxy and remote-side program, HTTP proxies and TLS checks, transports,
+/// submodules, and where the work tree is.
+fn redirects(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["remote.", "http.", "protocol.", "submodule.", "pager."]
+        .iter()
+        .any(|p| key.starts_with(p))
+        || matches!(key.as_str(), "core.alternaterefscommand" | "core.worktree")
+}
+
+/// The settings a snapshot from before `snapshot 2` read.
+fn runs_a_program(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     [
         "core.hookspath",
@@ -438,5 +502,45 @@ mod tests {
         let status = git(&dir, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
         assert!(!status.contains(".pma"), "{status}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A snapshot from an older pma read fewer settings and no global ones;
+    /// what it did not read is not a change.
+    #[test]
+    fn a_snapshot_is_compared_with_what_it_read() {
+        let old = "hook pre-commit a executable\nconfig core.hookspath h1";
+        let now = format!(
+            "{SNAPSHOT}\nhook pre-commit a executable\nconfig core.hookspath h1\n\
+             config remote.origin.fetch h2\nglobal credential.helper h3"
+        );
+        assert_eq!(changes(old, &now), None);
+        let moved = now.replace("hookspath h1", "hookspath h9");
+        assert!(changes(old, &moved).is_some_and(|c| c.contains("+ config core.hookspath h9")));
+        let proxied = format!("{now}\nconfig http.proxy h4");
+        assert!(changes(&now, &proxied).is_some_and(|c| c.contains("+ config http.proxy h4")));
+        let global = format!("{now}\nglobal core.sshcommand h5");
+        assert!(changes(&now, &global).is_some());
+        assert_eq!(changes(old, &global), None);
+    }
+
+    #[test]
+    fn settings_that_redirect_a_fetch_or_push_are_read() {
+        for key in [
+            "remote.upstream.url",
+            "remote.origin.proxy",
+            "remote.origin.uploadpack",
+            "http.proxy",
+            "http.https://github.com.sslverify",
+            "protocol.allow",
+            "submodule.x.update",
+            "core.worktree",
+            "core.alternateRefsCommand",
+            "credential.helper",
+        ] {
+            assert!(runs_or_redirects(key), "{key}");
+        }
+        for key in ["branch.main.remote", "user.email", "core.autocrlf"] {
+            assert!(!runs_or_redirects(key), "{key}");
+        }
     }
 }

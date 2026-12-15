@@ -34,8 +34,8 @@ A second round is needed about 1 time in 16. The loop takes the waiting out of t
 
    The run's own gates are `accept::loop_reasons`: `review_reasons` without the class B rule that a base which already passed proves nothing. A fix-CI run's local verify usually passes at the base, as on 8 of the 11 headless runs with both results recorded; the pull request's checks judge it instead. From round 2, a round whose tree equals the branch's also stops.
 
-   If none applies, the run is approved with `approved_by = ci-loop`.
-4. **Publish.** The `pma pr` path builds one commit of the approved tree on the base. In round 1 it pushes the branch and opens the pull request. It is not a draft: `pma merge` already refuses failing or unfinished checks. In later rounds it force-pushes with a lease (`pr_tip_ref`). `pr_head` records the commit.
+   If none applies, the run is approved with `approved_by = ci-loop`, in memory only. The store holds the run `ready` until it is `pr-open`, so a round killed while it publishes leaves no approval for `pma push --all-approved` to take. `stage`, `commit`, `push` and `pr` refuse a stored loop approval, which an older pma left.
+4. **Publish.** The `pma pr` path builds one commit of the approved tree on the base. Its git runs with hooks off (`core.hooksPath=/dev/null`): a hook may run tracked files the agent wrote. In round 1 it pushes the branch and opens the pull request. It is not a draft: `pma merge` already refuses failing or unfinished checks. In later rounds it force-pushes with a lease (`pr_tip_ref`). `pr_head` records the commit.
 5. **Wait.** The dispatch job reads `statusCheckRollup` every 60 s. It releases the project lock while it waits. It waits until every check on `pr_head` has finished. `ci_loop.wait` (30 min) bounds the round's whole wait, re-run included. Up to 2 failed reads in a row are retried. A head still at the round before's commit is GitHub not yet updated, not a push by someone else.
 6. **Decide.**
 
@@ -48,7 +48,7 @@ A second round is needed about 1 time in 16. The loop takes the waiting out of t
 | `ci_loop.wait` passes | Stop with that error. |
 | the head moves to another commit | Stop: someone else pushed. |
 
-An error, such as a `gh` failure or the project lock busy for 10 min, stops the loop and is recorded on the run. The dispatch then exits non-zero. A publish that fails takes back the loop's approval, so no unreviewed change stays approved.
+An error, such as a `gh` failure or the project lock busy for 10 min, stops the loop and is recorded on the run. The dispatch then exits non-zero.
 
 A later round whose agent fails or times out returns the run to `pr-open`, with the error. The pull request still holds the round before's change.
 

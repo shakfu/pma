@@ -8904,6 +8904,48 @@ fn a_round_commits_with_hooks_off() {
     assert!(!env.home.join("hook-ran").exists(), "{out}");
 }
 
+/// A round killed while it publishes leaves its run `ready`, not approved by
+/// the loop. A run an older pma left approved by the loop is not published by
+/// `--all-approved`.
+#[test]
+fn a_round_cut_short_leaves_nothing_approved() {
+    let s = Scratch::new("ci-loop-killed");
+    let made =
+        r#""pr create") echo x >> "$PMA_HOME/pr-made"; echo https://github.com/me/alpha/pull/1 ;;"#;
+    assert!(LOOP_GH.contains(made));
+    let gh = LOOP_GH.replace(made, r#""pr create") kill -KILL $PPID; sleep 1 ;;"#);
+    let (env, origin) = ci_loop_env(&s, LOOP_CLAUDE, &gh);
+    let (out, err, ok) = env.run(&["dispatch", "alpha:ci"]);
+    assert!(!ok, "{out}{err}");
+    let db = rusqlite::Connection::open(env.home.join("projects.db")).unwrap();
+    let stored: (String, Option<String>) = db
+        .query_row(
+            "SELECT state, approved_by FROM runs WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("ready".into(), None), "{out}{err}");
+
+    db.execute(
+        "UPDATE runs SET state = 'approved', approved_by = 'ci-loop',
+            approved_tree = reviewed_tree, approved_head = base WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    let main = git_out(&origin, &["rev-parse", "main"]);
+    let (out, err, _) = env.run(&["push", "--all-approved", "-y"]);
+    assert!(
+        format!("{out}{err}").contains("run #1 was approved by the CI loop, not by a person"),
+        "{out}{err}"
+    );
+    assert_eq!(
+        git_out(&origin, &["rev-parse", "main"]),
+        main,
+        "nothing pushed"
+    );
+}
+
 /// A workflow that verify writes is in the tree a round would push, so the
 /// gates read that tree; a non-ASCII name, which git quotes, still counts.
 #[test]

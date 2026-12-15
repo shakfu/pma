@@ -73,11 +73,7 @@ pub fn publish(
             );
             continue;
         }
-        if let Some(why) = crate::dispatch::needs_approval(&run) {
-            done(&run, &Err(why));
-            continue;
-        }
-        if let Some(why) = keeps_pr(&run, target) {
+        if let Some(why) = refuses(&run, target) {
             done(&run, &Err(why));
             continue;
         }
@@ -98,6 +94,25 @@ pub fn publish(
     Ok(())
 }
 
+/// Why `target` refuses `run`, for a reason its state does not give.
+pub fn refuses(run: &Run, target: Target) -> Option<String> {
+    // The loop no longer stores its approval; an older pma did, and a round
+    // cut short left it here.
+    let by_loop =
+        run.state == RunState::Approved && run.approved_by.as_deref() == Some(crate::ci_loop::BY);
+    crate::dispatch::needs_approval(run)
+        .or_else(|| keeps_pr(run, target))
+        .or_else(|| {
+            by_loop.then(|| {
+                format!(
+                    "run #{} was approved by the CI loop, not by a person; read \
+                     `pma review {}` and approve it",
+                    run.id, run.id
+                )
+            })
+        })
+}
+
 /// Refuses to publish a conflict fix anywhere but its open pull request.
 pub fn keeps_pr(run: &Run, target: Target) -> Option<String> {
     let url = run.fixing_pr().filter(|_| target != Target::Pr)?;
@@ -107,7 +122,9 @@ pub fn keeps_pr(run: &Run, target: Target) -> Option<String> {
     ))
 }
 
-fn open_pr(store: &Store, cfg: &Config, run: &mut Run) -> Result<String> {
+/// Publishes an approved worktree run to its pull request, and stores it
+/// `pr-open`. Nothing is stored on an error.
+pub(crate) fn open_pr(store: &Store, cfg: &Config, run: &mut Run) -> Result<String> {
     if run.workspace == Workspace::Clone {
         return Err(format!(
             "run #{} edited its clone on `{}`; `pma push {}` publishes it there. \

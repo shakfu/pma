@@ -157,6 +157,16 @@ fn settle_review(store: &Store, run: &Run) -> Result<()> {
 
 pub fn approve(store: &Store, run: &mut Run, by: &str) -> Result<()> {
     let read = run.state;
+    approve_unsaved(run, by)?;
+    settle_review(store, run)?;
+    // No session lock is held: a publish may have run since `run` was read.
+    store.update_run_from(run, read)
+}
+
+/// `approve` without writing the run. For the fix-CI loop, whose approval
+/// is not a person's: stored, a round cut short would leave it for any
+/// `pma push --all-approved` to publish.
+pub fn approve_unsaved(run: &mut Run, by: &str) -> Result<()> {
     // Approving an already approved run re-takes the evidence, which is how
     // a reviewer says the tree is fine after a publish refused a stale one.
     if !matches!(run.state, RunState::Ready | RunState::Approved) {
@@ -195,9 +205,7 @@ pub fn approve(store: &Store, run: &mut Run, by: &str) -> Result<()> {
     run.approved_head = wt_git(run, &["rev-parse", "HEAD"]).ok();
     run.approved_by = Some(by.to_string());
     run.enter(RunState::Approved);
-    settle_review(store, run)?;
-    // No session lock is held: a publish may have run since `run` was read.
-    store.update_run_from(run, read)
+    Ok(())
 }
 
 /// `keep` accepts hooks or settings the run found changed as the user's own.

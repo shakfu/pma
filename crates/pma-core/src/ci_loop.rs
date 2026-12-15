@@ -677,20 +677,6 @@ fn rerun(slug: &str, ids: &[u64], deadline: Instant) -> Result<bool> {
     Ok(finished == Checked::Passed)
 }
 
-/// Takes back the loop's own approval, so a change no person reviewed is not
-/// left approved when its publish fails.
-fn unapprove(store: &Store, run: &mut Run) -> Result<()> {
-    *run = store.run(run.id)?;
-    if run.state == RunState::Approved && run.approved_by.as_deref() == Some(BY) {
-        run.state = RunState::Ready;
-        run.approved_tree = None;
-        run.approved_head = None;
-        run.approved_by = None;
-        store.update_run(run)?;
-    }
-    Ok(())
-}
-
 /// Ends the loop with `why` on the run. `charge` consumes one attempt: the
 /// loop ran out of rounds with CI still failing.
 fn stop(store: &Store, run: &mut Run, why: String, charge: bool) -> Result<String> {
@@ -719,7 +705,6 @@ pub fn drive(
     };
     let why = format!("CI loop stopped: {e}");
     if let Ok(mut run) = store.run(id) {
-        let _ = unapprove(store, &mut run);
         let _ = stop(store, &mut run, why.clone(), false);
     }
     Err(why.into())
@@ -780,16 +765,12 @@ fn rounds(
         let previous = run.pr_head.clone();
         {
             let _held = lock()?;
-            dispatch::approve(store, &mut run, BY)?;
-            let mut said = Err(String::new());
-            let target = publish::Target::Pr;
-            publish::publish(store, home, cfg, vec![run.clone()], target, None, |_, o| {
-                said = o.clone();
-            })?;
-            match said {
+            // In memory only: the store holds the run `ready` until it is
+            // `pr-open`, so a round cut short leaves nothing approved.
+            dispatch::approve_unsaved(&mut run, BY)?;
+            match publish::open_pr(store, cfg, &mut run) {
                 Ok(s) => say(format!("round {round}: {s}")),
                 Err(e) => {
-                    unapprove(store, &mut run)?;
                     say(stop(
                         store,
                         &mut run,

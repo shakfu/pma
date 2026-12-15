@@ -4,8 +4,8 @@
 
 use pma_core::{
     api, class, config, context, dates, deps, dispatch, history, jobs, next, pass, progress,
-    projects, publish, rank, report, report_runs, route, scan, script, store, sync, todo, watch,
-    worker, workflow,
+    projects, publish, rank, report, report_runs, route, scan, screen, script, store, sync, todo,
+    watch, worker, workflow,
 };
 use pma_tui::{choose, tui};
 
@@ -5547,8 +5547,25 @@ fn render(view: View) -> String {
             }
             out
         }
-        View::JobLog { id, text, .. } => {
-            text.unwrap_or_else(|| format!("job {id} has no output yet\n"))
+        View::JobLog {
+            id,
+            text,
+            waits,
+            step,
+            ..
+        } => {
+            let next = step
+                .and_then(|s| s.command)
+                .map(|c| {
+                    let cancel = screen::cancel_job(id).command.unwrap_or_default();
+                    format!("next: {c}\nor cancel it: {cancel}\n")
+                })
+                .unwrap_or_default();
+            match (text, waits) {
+                (Some(text), _) => text,
+                (None, Some(w)) => format!("job {id} is queued: it {w}\n{next}"),
+                (None, None) => format!("job {id} has no output yet\n"),
+            }
         }
         View::Help { text, .. } => text,
         View::Notes(notes) => {

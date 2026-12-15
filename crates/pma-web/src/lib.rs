@@ -624,6 +624,16 @@ fn screen_json(s: &Screen) -> Value {
             "next": screen::next_act(&d.pick).map(Act::name),
             "badge": d.badge.as_ref().map(cell_json),
             "notice": d.notice,
+            "step": d.step.as_ref().map(|st| json!({
+                "label": st.label,
+                "pick": pick_json(&st.pick),
+                "act": st.act.map(Act::name),
+            })),
+            "cancel": d.cancel().map(|st| json!({
+                "label": st.label,
+                "pick": pick_json(&st.pick),
+                "act": st.act.map(Act::name),
+            })),
             "fields": d.fields,
             "sections": d.sections.iter().map(|(title, kind, text)| json!({
                 "title": title,
@@ -701,11 +711,12 @@ fn pick_json(p: &Pick) -> Value {
             id,
             clean,
             fixing,
+            clone,
             empty,
             state,
             project,
         } => {
-            json!({ "kind": "run", "id": id, "clean": clean, "fixing": fixing, "empty": empty, "state": state, "project": project })
+            json!({ "kind": "run", "id": id, "clean": clean, "fixing": fixing, "clone": clone, "empty": empty, "state": state, "project": project })
         }
         Pick::Job { id, awaiting } => json!({ "kind": "job", "id": id, "awaiting": awaiting }),
         Pick::Instance { id, workflow, open } => {
@@ -787,6 +798,7 @@ fn pick_from(v: &Value) -> Option<Pick> {
             id: n("id")?,
             clean: b("clean")?,
             fixing: b("fixing")?,
+            clone: b("clone").unwrap_or(false),
             empty: b("empty").unwrap_or(false),
             state: s("state")?,
             project: s("project")?,

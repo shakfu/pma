@@ -237,6 +237,10 @@ pub enum View {
         text: Option<String>,
         /// Stopped at a plan, which an approval runs.
         awaiting: bool,
+        /// Why it is still queued, as `Job::waits` says it.
+        waits: Option<String>,
+        /// What unblocks it: its plan's approval, or what it waits for.
+        step: Option<screen::Step>,
     },
     Help {
         command: String,
@@ -416,6 +420,8 @@ pub enum Action {
     },
     /// Reads each open pull request's state from GitHub.
     SettlePrs,
+    /// Starts a job runner for jobs queued while none was alive.
+    StartRunner,
     /// Merges a run's open pull request.
     MergePr {
         id: i64,
@@ -929,6 +935,7 @@ impl Transition {
                 id: self.id,
                 clean: false,
                 fixing: false,
+                clone: false,
                 empty: false,
                 // A blocked run is still running, which is what its acts go by.
                 state: match self.state.as_str() {
@@ -1412,7 +1419,7 @@ pub fn query(store: &Store, q: Query) -> Result<View> {
                 lists,
                 repos: repos(store)?,
                 state: store::state_home()?,
-                jobs: store.jobs(50)?,
+                jobs: waited(store, store.jobs(50)?)?,
                 runs: store.runs()?,
                 now: dates::now(),
                 notes: store.notes()?,
@@ -1420,7 +1427,7 @@ pub fn query(store: &Store, q: Query) -> Result<View> {
         }
         Query::Activity { finished } => View::Activity {
             state: store::state_home()?,
-            jobs: store.jobs(50)?,
+            jobs: waited(store, store.jobs(50)?)?,
             instances: store.workflow_instances()?,
             runs: store.runs()?,
             finished,
@@ -1485,13 +1492,32 @@ pub fn query(store: &Store, q: Query) -> Result<View> {
             runs: store.runs()?,
             now: dates::now(),
         },
-        Query::Jobs => View::Jobs(store.jobs(20)?),
+        Query::Jobs => View::Jobs(waited(store, store.jobs(20)?)?),
         Query::JobLog { id } => {
-            let job = store.job(id)?;
+            let job = waited(store, vec![store.job(id)?])?.remove(0);
+            let awaiting = job.state == "awaiting-approval";
+            let step = match &job.waits {
+                _ if awaiting => Some(screen::Step {
+                    label: "approve its plan".into(),
+                    pick: screen::Pick::Job { id, awaiting },
+                    act: Some(Act::ApproveJob),
+                    command: Some(format!("pma job approve {id}")),
+                }),
+                Some(wait) => {
+                    let holder = match wait {
+                        jobs::Wait::Clone { run } => Some(store.run(*run)?),
+                        _ => None,
+                    };
+                    screen::wait_step(wait, holder.as_ref())
+                }
+                None => None,
+            };
             View::JobLog {
                 id,
                 text: crate::agent::read_log(&jobs::log_path(id)?),
-                awaiting: job.state == "awaiting-approval",
+                awaiting,
+                waits: job.waits.as_ref().map(jobs::Wait::text),
+                step,
             }
         }
         Query::Help {
@@ -1604,11 +1630,14 @@ pub fn query(store: &Store, q: Query) -> Result<View> {
                 .filter(|r| r.project == name)
                 .collect();
             runs.sort_by_key(|r| std::cmp::Reverse(r.id));
-            let jobs = store
-                .jobs(50)?
-                .into_iter()
-                .filter(|j| j.project.as_deref() == Some(name.as_str()))
-                .collect();
+            let jobs = waited(
+                store,
+                store
+                    .jobs(50)?
+                    .into_iter()
+                    .filter(|j| j.project.as_deref() == Some(name.as_str()))
+                    .collect(),
+            )?;
             let todo = row
                 .has_todo
                 .then(|| std::fs::read_to_string(row.path.join("TODO.md")).ok())
@@ -1972,6 +2001,7 @@ pub fn act(store: &Store, a: Action) -> Result<Outcome> {
             )
             .into());
         }
+        Action::StartRunner => Outcome::said(jobs::start_runner()?),
         Action::SettlePrs => {
             let mut out = Outcome::default();
             publish::settle(store, |run, outcome| match outcome {
@@ -2337,6 +2367,12 @@ fn run_project(store: &Store, a: &Action) -> Result<Option<String>> {
 }
 
 /// What a queued job will wait for, so a pause reads as work and not a hang.
+/// `jobs` with each queued one's reason for waiting.
+fn waited(store: &Store, mut jobs: Vec<Job>) -> Result<Vec<Job>> {
+    jobs::fill_waits(store, &mut jobs)?;
+    Ok(jobs)
+}
+
 fn wait_note(store: &Store, action: &Action, project: Option<&str>) -> Result<String> {
     let ahead = store
         .jobs(50)?
@@ -2349,7 +2385,7 @@ fn wait_note(store: &Store, action: &Action, project: Option<&str>) -> Result<St
         && let Some(row) = store.project(project)?
         && let Some(held) = dispatch::clone_busy(&store.runs()?, &row.path)
     {
-        notes.push(format!("waits until run #{held} is published or rejected"));
+        notes.push(jobs::Wait::Clone { run: held }.text());
     }
     if ahead > 0 {
         notes.push(format!("{ahead} ahead of it"));
@@ -2723,6 +2759,7 @@ pub fn command_line(a: &Action) -> Option<Vec<String>> {
         | Action::RejectRun { .. }
         | Action::AddReviewTime { .. }
         | Action::SettlePrs
+        | Action::StartRunner
         | Action::StopJob { .. }
         | Action::ApproveJob { .. }
         | Action::StopWorkflow { .. }

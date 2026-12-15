@@ -56,6 +56,9 @@ pub enum Pick {
         clean: bool,
         /// A conflict fix, which publishes only to its open pull request.
         fixing: bool,
+        /// It edited the project's clone, which publishes by push, never by
+        /// pull request.
+        clone: bool,
         /// The agent changed nothing, so there is nothing to approve or
         /// publish: closing is the one step left.
         empty: bool,
@@ -203,9 +206,11 @@ pub fn fits(act: Act, pick: &Pick) -> bool {
         | Act::ForgetRun
         | Act::ReworkRun
         | Act::RetryRun
-        | Act::Pr
         | Act::Merge
         | Act::FixConflicts => matches!(pick, Pick::Run { state, .. } if run_allows(act, state)),
+        Act::Pr => {
+            matches!(pick, Pick::Run { state, clone: false, .. } if run_allows(act, state))
+        }
         Act::Stage | Act::Commit | Act::Push => {
             matches!(pick, Pick::Run { state, fixing: false, .. } if run_allows(act, state))
         }
@@ -378,8 +383,123 @@ pub struct Detail {
     pub badge: Option<Cell>,
     /// A warning above everything else.
     pub notice: Option<String>,
+    /// What unblocks it, for something that waits: Enter takes it.
+    pub step: Option<Step>,
     pub fields: Vec<(String, String)>,
     pub sections: Vec<(String, Section, String)>,
+}
+
+/// The one step that unblocks what a detail shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    /// What it does, as a person reads it: "push run #78".
+    pub label: String,
+    /// The row it is about, which need not be the detail's.
+    pub pick: Pick,
+    /// The act on `pick`, asked as its key asks; `None` opens `pick`.
+    pub act: Option<Act>,
+    /// The same step from a shell, where there is one.
+    pub command: Option<String>,
+}
+
+impl Step {
+    fn open(label: String, pick: Pick, command: String) -> Step {
+        Step {
+            label,
+            pick,
+            act: None,
+            command: Some(command),
+        }
+    }
+}
+
+/// What frees a clone that run `r` holds: a push once it was approved, else
+/// opening it, to review it or to watch it finish.
+pub fn clone_step(r: &Run) -> Step {
+    let pick = run_pick(r);
+    match r.state {
+        RunState::Approved | RunState::Staged | RunState::Committed
+            if !r.changed_nothing() && r.fixing_pr().is_none() =>
+        {
+            Step {
+                label: format!("push run #{}", r.id),
+                pick,
+                act: Some(Act::Push),
+                command: Some(format!("pma push {}", r.id)),
+            }
+        }
+        RunState::Ready | RunState::Failed => Step::open(
+            format!("open run #{} to review it", r.id),
+            pick,
+            format!("pma review {}", r.id),
+        ),
+        _ => Step::open(
+            format!("open run #{}", r.id),
+            pick,
+            format!("pma review {}", r.id),
+        ),
+    }
+}
+
+/// What unblocks a queued job that `wait` holds back. `holder` is the run a
+/// clone wait names.
+pub fn wait_step(wait: &crate::jobs::Wait, holder: Option<&Run>) -> Option<Step> {
+    use crate::jobs::Wait;
+    let job = |id: i64| {
+        Step::open(
+            format!("open job #{id}"),
+            Pick::Job {
+                id,
+                awaiting: false,
+            },
+            format!("pma job log {id}"),
+        )
+    };
+    Some(match wait {
+        Wait::NoRunner => Step {
+            label: "start the job runner".into(),
+            pick: Pick::Nothing,
+            act: Some(Act::StartRunner),
+            command: Some("pma runner".into()),
+        },
+        Wait::Clone { .. } => clone_step(holder?),
+        Wait::Project { job: id, .. } | Wait::Behind { job: id } | Wait::Running { job: id } => {
+            job(*id)
+        }
+        Wait::Slots { max, .. } => Step {
+            label: "raise max_parallel".into(),
+            pick: Pick::Setting {
+                key: "max_parallel".into(),
+                value: max.to_string(),
+            },
+            act: Some(Act::EditSetting),
+            command: Some(format!("pma config max_parallel {}", max + 1)),
+        },
+    })
+}
+
+impl Detail {
+    /// The other way out of a job that waits: drop it. Only a job detail with
+    /// a step has one.
+    pub fn cancel(&self) -> Option<Step> {
+        match self.pick {
+            Pick::Job { id, .. } if self.step.is_some() => Some(cancel_job(id)),
+            _ => None,
+        }
+    }
+}
+
+/// Stops job `id` before it runs.
+pub fn cancel_job(id: i64) -> Step {
+    Step {
+        label: format!("cancel job #{id}"),
+        pick: Pick::Job {
+            id,
+            awaiting: false,
+        },
+        act: Some(Act::StopJob),
+        command: Some(format!("pma job stop {id}")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -535,6 +655,7 @@ fn next_pick(s: &next::Subject) -> Pick {
         next::Subject::Run {
             id,
             fixing,
+            clone,
             empty,
             state,
             project,
@@ -542,6 +663,7 @@ fn next_pick(s: &next::Subject) -> Pick {
             id: *id,
             clean: false,
             fixing: *fixing,
+            clone: *clone,
             empty: *empty,
             state: state.clone(),
             project: project.clone(),
@@ -666,12 +788,25 @@ fn run_detail(
         ));
     }
     sections.push(("Diff".into(), Section::Diff, diff));
+    // An agent in a pane that stopped for a person: a permission, a question.
+    let blocked = run.state == RunState::Running && run.agent_state.as_deref() == Some("blocked");
     Detail {
         title: format!("#{} {}", run.id, run.text),
         pick: run_pick(run),
+        step: blocked.then(|| Step {
+            label: "open its pane".into(),
+            pick: run_pick(run),
+            act: Some(Act::OpenPane),
+            command: None,
+        }),
         badge: Some(cell(run.state.name(), run_tone(run.state.name()))),
-        notice: moved
-            .then(|| "The run changed while it was shown. Read it again before approving.".into()),
+        notice: match (moved, blocked) {
+            (true, _) => {
+                Some("The run changed while it was shown. Read it again before approving.".into())
+            }
+            (false, true) => Some("The agent waits for your input in its pane.".into()),
+            (false, false) => None,
+        },
         fields,
         sections,
     }
@@ -682,6 +817,7 @@ fn run_pick(r: &Run) -> Pick {
         id: r.id,
         clean: r.state == RunState::Ready && accept::review_reasons(r).is_empty(),
         fixing: r.fixing_pr().is_some(),
+        clone: r.workspace == crate::config::Workspace::Clone,
         empty: r.changed_nothing(),
         state: r.state.name().into(),
         project: r.project.clone(),
@@ -785,7 +921,13 @@ fn activity_pane(
                         cell(j.state.clone(), job_tone(&j.state)),
                         j.project.as_deref().unwrap_or(""),
                         format!("pma {}", j.args.join(" ")),
-                        cell(String::new(), Tone::Accent),
+                        cell(
+                            j.waits
+                                .as_ref()
+                                .map(crate::jobs::Wait::text)
+                                .unwrap_or_default(),
+                            Tone::Warn,
+                        ),
                         muted(""),
                         muted(report::ago(now - j.created_at)),
                     ),
@@ -954,6 +1096,7 @@ fn jobs_pane(jobs: &[Job], now: i64) -> Pane {
             col("state", Kind::Badge),
             col("queued", Kind::Text),
             col("command", Kind::Wide),
+            col("waits", Kind::Text),
         ],
         items: jobs
             .iter()
@@ -965,6 +1108,13 @@ fn jobs_pane(jobs: &[Job], now: i64) -> Pane {
                         cell(j.state.clone(), job_tone(&j.state)),
                         muted(report::ago(now - j.created_at)),
                         plain(format!("pma {}", j.args.join(" "))),
+                        cell(
+                            j.waits
+                                .as_ref()
+                                .map(crate::jobs::Wait::text)
+                                .unwrap_or_default(),
+                            Tone::Warn,
+                        ),
                     ],
                 )
             })
@@ -1022,9 +1172,11 @@ fn finished_pane(runs: &[Run], only: Option<RunState>, now: i64) -> Pane {
     }
 }
 
+/// Newest first, as the rest of Activity.
 fn instances_pane(instances: &[crate::store::WorkflowInstance], now: i64) -> Pane {
     let items = instances
         .iter()
+        .rev()
         .map(|i| {
             let outcome = i.outcome.clone().unwrap_or_else(|| "open".into());
             Item {
@@ -1659,6 +1811,7 @@ pub fn screen(view: View) -> Screen {
             Detail {
                 title: "Stale tasks".into(),
                 pick: Pick::Nothing,
+                step: None,
                 badge: None,
                 notice: None,
                 fields: Vec::new(),
@@ -1794,14 +1947,17 @@ pub fn screen(view: View) -> Screen {
             id,
             text: log,
             awaiting,
+            waits,
+            step,
         } => detail(
             None,
             None,
             Detail {
                 title: format!("Job #{id}"),
                 pick: Pick::Job { id, awaiting },
+                step,
                 badge: None,
-                notice: None,
+                notice: waits.map(|w| format!("Queued: it {w}.")),
                 fields: Vec::new(),
                 sections: vec![(
                     "Output".into(),
@@ -1816,6 +1972,7 @@ pub fn screen(view: View) -> Screen {
             Detail {
                 title: format!("pma {command}"),
                 pick: Pick::Nothing,
+                step: None,
                 badge: None,
                 notice: None,
                 fields: Vec::new(),
@@ -2163,6 +2320,7 @@ pub fn screen(view: View) -> Screen {
                 Detail {
                     title: format!("Scan #{}", sc.id),
                     pick: Pick::Scan { id: sc.id },
+                    step: None,
                     badge: None,
                     notice: None,
                     fields,
@@ -2199,6 +2357,7 @@ pub fn screen(view: View) -> Screen {
                         revision: r.revision,
                         active: r.activated_at.is_some() && !r.shadow,
                     },
+                    step: None,
                     badge: Some(cell(state, tone)),
                     notice: None,
                     fields,
@@ -2305,6 +2464,7 @@ pub fn screen(view: View) -> Screen {
                 Detail {
                     title: report::truncate(&t.text, 72),
                     pick: task_pick(&placed),
+                    step: None,
                     badge: Some(cell(priority, priority_tone(priority))),
                     notice: None,
                     fields,
@@ -2332,6 +2492,7 @@ pub fn screen(view: View) -> Screen {
                     pick: Pick::Campaign {
                         name: campaign.name.clone(),
                     },
+                    step: None,
                     badge: None,
                     notice: None,
                     fields,
@@ -2558,6 +2719,7 @@ pub fn action_scoped(
         },
         (Act::AddNote, _) => Action::AddNote { text: input.into() },
         (Act::SettlePrs, _) => Action::SettlePrs,
+        (Act::StartRunner, _) => Action::StartRunner,
         (Act::Run, pick) => {
             let mut words = input.split_whitespace();
             let name = words
@@ -3167,6 +3329,7 @@ mod tests {
             cells: vec![plain(format!("#{id}"))],
             pick: Pick::Run {
                 fixing: false,
+                clone: false,
                 empty: false,
                 id,
                 clean,
@@ -3194,6 +3357,7 @@ mod tests {
             exit_code: None,
             awaiting: None,
             project: Some(project.into()),
+            waits: None,
         };
         let jobs = [
             job(1, "failed", 9, "a"),
@@ -3237,6 +3401,7 @@ mod tests {
             id: 9,
             clean: false,
             fixing: false,
+            clone: false,
             empty: true,
             state: "approved".into(),
             project: "p".into(),
@@ -3258,6 +3423,7 @@ mod tests {
             cells: vec![],
             pick: Pick::Run {
                 fixing,
+                clone: false,
                 id,
                 clean: true,
                 empty: false,
@@ -3290,6 +3456,7 @@ mod tests {
         let drop = |state: &str, input| {
             let pick = Pick::Run {
                 fixing: false,
+                clone: false,
                 empty: false,
                 id: 1,
                 clean: false,
@@ -3313,6 +3480,7 @@ mod tests {
             id: 1,
             clean: false,
             fixing: false,
+            clone: false,
             empty: false,
             state: state.into(),
             project: "p".into(),
@@ -3337,6 +3505,7 @@ mod tests {
                 id: 1,
                 clean: false,
                 fixing: false,
+                clone: false,
                 empty: false,
                 state: state.into(),
                 project: "p".into(),
@@ -3402,6 +3571,136 @@ mod tests {
         assert!(fits(Act::Merge, &open) && !fits(Act::Pr, &open));
     }
 
+    #[test]
+    fn workflow_instances_are_listed_newest_first() {
+        let instance = |id| crate::store::WorkflowInstance {
+            id,
+            workflow: "review".into(),
+            revision: 1,
+            args: "{}".into(),
+            target: "p".into(),
+            started_at: id,
+            finished_at: None,
+            outcome: None,
+        };
+        let pane = instances_pane(&[instance(1), instance(2), instance(3)], 10);
+        let ids: Vec<i64> = pane
+            .items
+            .iter()
+            .map(|i| match i.pick {
+                Pick::Instance { id, .. } => id,
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(ids, [3, 2, 1]);
+    }
+
+    /// Each wait names one step: open what it waits for, push a run already
+    /// approved, raise the slots, or start a runner.
+    #[test]
+    fn each_wait_names_the_step_that_frees_it() {
+        use crate::jobs::Wait;
+        let run = |state: RunState| Run {
+            id: 9,
+            state,
+            ..Default::default()
+        };
+        let step = |w: Wait, r: Option<Run>| wait_step(&w, r.as_ref()).unwrap();
+        let ready = step(Wait::Clone { run: 9 }, Some(run(RunState::Ready)));
+        assert_eq!(
+            (ready.act, ready.command.as_deref()),
+            (None, Some("pma review 9"))
+        );
+        assert!(matches!(ready.pick, Pick::Run { id: 9, .. }));
+        for state in [RunState::Approved, RunState::Staged, RunState::Committed] {
+            let push = step(Wait::Clone { run: 9 }, Some(run(state)));
+            assert_eq!(push.act, Some(Act::Push), "{state:?}");
+            assert!(fits(Act::Push, &push.pick), "{state:?}");
+        }
+        let running = step(Wait::Clone { run: 9 }, Some(run(RunState::Running)));
+        assert_eq!(running.act, None);
+        assert_eq!(wait_step(&Wait::Clone { run: 9 }, None), None);
+        for w in [
+            Wait::Project {
+                job: 4,
+                project: "a".into(),
+            },
+            Wait::Behind { job: 4 },
+            Wait::Running { job: 4 },
+        ] {
+            let s = step(w, None);
+            assert_eq!(s.act, None);
+            assert!(matches!(s.pick, Pick::Job { id: 4, .. }));
+        }
+        let slots = step(Wait::Slots { used: 2, max: 2 }, None);
+        assert_eq!(slots.act, Some(Act::EditSetting));
+        assert!(fits(Act::EditSetting, &slots.pick));
+        let runner = step(Wait::NoRunner, None);
+        assert_eq!(runner.act, Some(Act::StartRunner));
+        assert!(fits(Act::StartRunner, &runner.pick));
+    }
+
+    /// A job detail with a step can also cancel the job; one without a step,
+    /// or a run's, cannot.
+    #[test]
+    fn a_waiting_job_can_be_cancelled() {
+        let job = |step: Option<Step>, pick: Pick| Detail {
+            title: String::new(),
+            pick,
+            step,
+            badge: None,
+            notice: None,
+            fields: Vec::new(),
+            sections: Vec::new(),
+        };
+        let five = Pick::Job {
+            id: 5,
+            awaiting: false,
+        };
+        let step = wait_step(&crate::jobs::Wait::NoRunner, None);
+        let cancel = job(step.clone(), five.clone()).cancel().expect("a cancel");
+        assert_eq!(cancel.act, Some(Act::StopJob));
+        assert!(fits(Act::StopJob, &cancel.pick));
+        assert_eq!(cancel.command.as_deref(), Some("pma job stop 5"));
+        assert_eq!(job(None, five).cancel(), None);
+        assert_eq!(job(step, Pick::Nothing).cancel(), None);
+    }
+
+    /// An agent stopped for a person: the run's detail says so, and its step
+    /// opens the pane.
+    #[test]
+    fn a_blocked_agent_steps_to_its_pane() {
+        let mut run = Run {
+            id: 3,
+            state: RunState::Running,
+            ..Default::default()
+        };
+        let d = run_detail(&run, &[], None, String::new(), false, None);
+        assert_eq!((d.step, d.notice), (None, None));
+        run.agent_state = Some("blocked".into());
+        let d = run_detail(&run, &[], None, String::new(), false, None);
+        let step = d.step.expect("a step");
+        assert_eq!(step.act, Some(Act::OpenPane));
+        assert!(fits(Act::OpenPane, &step.pick));
+        assert!(d.notice.unwrap().contains("waits for your input"));
+    }
+
+    /// A clone run publishes by push alone: `publish` refuses it a pull request.
+    #[test]
+    fn a_clone_run_offers_no_pull_request() {
+        use crate::config::Workspace;
+        let pick = |workspace: Workspace| {
+            run_pick(&Run {
+                state: RunState::Approved,
+                workspace,
+                ..Default::default()
+            })
+        };
+        assert!(!fits(Act::Pr, &pick(Workspace::Clone)));
+        assert!(fits(Act::Push, &pick(Workspace::Clone)));
+        assert!(fits(Act::Pr, &pick(Workspace::Worktree)));
+    }
+
     /// Activity lists finished runs newest first, those in one state when
     /// filtered; a run under way or a `done` node is not finished there.
     #[test]
@@ -3461,6 +3760,7 @@ mod tests {
             id: 3,
             clean: false,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "a".into(),
@@ -3488,6 +3788,7 @@ mod tests {
             id: 1,
             clean: false,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "a".into(),
@@ -3567,6 +3868,7 @@ mod tests {
                     id: 2,
                     clean: false,
                     fixing: false,
+                    clone: false,
                     empty: false,
                     state: "ready".into(),
                     project: "p".into()
@@ -3583,6 +3885,7 @@ mod tests {
                     id: 2,
                     clean: false,
                     fixing: false,
+                    clone: false,
                     empty: false,
                     state: "ready".into(),
                     project: "p".into()
@@ -3607,6 +3910,7 @@ mod tests {
             id: 1,
             clean: true,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "a".into(),
@@ -3893,6 +4197,7 @@ mod tests {
             exit_code: None,
             awaiting: None,
             project: Some("p".into()),
+            waits: None,
         };
         let view = View::Inbox {
             header: "h".into(),
@@ -3934,6 +4239,7 @@ mod tests {
             id: 7,
             clean: false,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "p".into(),
@@ -4058,6 +4364,7 @@ mod tests {
             id: 51,
             clean: true,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "argdec".into(),

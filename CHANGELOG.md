@@ -106,6 +106,16 @@ Upgrading from 0.10:
 
 ### Fixed
 
+- A staged or committed run left "Waiting on you", so a run committed from the web showed only on its project's page. Both now stay there, with commit or push as the next step. (gh:9)
+
+- The web and TUI offered Pull request on a clone run. The job then failed, and the run stayed approved. A clone run publishes only by push, so the act is now hidden for it. (gh:8)
+
+- A queued job that could not start showed only "queued", and looked stuck. It now says why. The reasons: a run holds its clone, a job runs in its project, an earlier job goes first, `max_parallel` is used up, a job over every project runs, or no job runner is alive. Opened, it offers one step that frees it, taken with Enter: open what it waits for, push the holding run if approved, raise `max_parallel`, or start a runner (`R`). `s` cancels the job instead. A run whose agent waits for input steps to its pane. The reason comes from the scheduler's own decision, so it cannot disagree with what the runner does. The runner is found alive by the pid in its lock file, not by taking the lock: a held lock would make a starting runner exit. (gh:6)
+
+- Activity listed workflow instances oldest first, unlike the rest of the tab. (gh:4)
+
+- `pma report` and History showed a cost such as `$11.78+2?` without explaining it. The summary line now says that 2 runs reported no cost and the sum leaves them out. (gh:13)
+
 - A settings migration that failed never ran again. The schema version was committed before the steps that edit settings.toml, so an invalid file or a failed write on that open skipped them for good. One lost step left `minos.enabled` in place with minos silently off. Those steps now run from their own level, raised only once they all succeed. The level is a new table (schema 56), because `user_version` must be raised in the schema transaction.
 
 - An empty settings.toml emptied the configuration. A crash during its write could leave the file empty, since it was renamed without being flushed. On the next open the empty file was applied, which deleted every agent, root, preset and setting, and the last-applied copy with them. settings.toml is now written as TODO.md is, flushed before the rename and keeping the old file's permissions. An empty file is restored from the text last applied, with a warning. Over refusing to open, which would leave the user to rebuild the file by hand.

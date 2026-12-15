@@ -589,7 +589,26 @@ impl App {
                     "G" | "End" => *scroll = end,
                     "PageDown" | " " => *scroll = scroll.saturating_add(rows).min(end),
                     "PageUp" => *scroll = scroll.saturating_sub(rows),
-                    "Escape" | "q" | "Enter" => self.mode = Mode::Normal,
+                    // Something that waits: Enter takes the step that frees it.
+                    "Enter" => {
+                        let step = match &screen.body {
+                            Body::Detail(d) => d.step.clone(),
+                            Body::Panes(_) => None,
+                        };
+                        match step {
+                            Some(step) => return self.take_step(step),
+                            None => self.mode = Mode::Normal,
+                        }
+                    }
+                    "Escape" | "q" => self.mode = Mode::Normal,
+                    // The same `s` that stops a job, named as the way out.
+                    "s" if matches!(&screen.body, Body::Detail(d) if d.cancel().is_some()) => {
+                        let Body::Detail(d) = &screen.body else {
+                            return None;
+                        };
+                        let cancel = d.cancel()?;
+                        return self.take_step(cancel);
+                    }
                     _ => {
                         // An act that fits what the detail shows applies
                         // from inside it: approve after reading the diff.
@@ -1048,24 +1067,7 @@ impl App {
                 if let Some(kind) = detail_kind(&pick) {
                     self.note(usage::Event::new("tui", "open").name(kind));
                 }
-                return match pick {
-                    Pick::Run { id, .. } => Some(Request::Load(Query::Run { id })),
-                    Pick::Job { id, .. } => Some(Request::Load(Query::JobLog { id })),
-                    // A task opens in full wherever it is listed: its
-                    // description is what the agent is given. `o` opens
-                    // its project.
-                    Pick::Task {
-                        project, target, ..
-                    } => Some(Request::Load(Query::task(&project, &target))),
-                    Pick::Scan { id } => Some(Request::Load(Query::Scan { id })),
-                    Pick::Route { revision, .. } => {
-                        Some(Request::Load(Query::RouteDoc { revision }))
-                    }
-                    Pick::Campaign { name } => Some(Request::Load(Query::Campaign { name })),
-                    other => other
-                        .project()
-                        .map(|p| self.open_project(p.to_string(), "enter")),
-                };
+                return self.open_pick(pick);
             }
             Command::Back => {
                 self.status = None;
@@ -1315,6 +1317,46 @@ impl App {
     }
 
     /// Starts an act on `pick`: asks what the binding asks, or does it.
+    /// What opening `pick` loads: a run, a job or another detail, else its
+    /// project.
+    fn open_pick(&mut self, pick: Pick) -> Option<Request> {
+        match pick {
+            Pick::Run { id, .. } => Some(Request::Load(Query::Run { id })),
+            Pick::Job { id, .. } => Some(Request::Load(Query::JobLog { id })),
+            // A task opens in full wherever it is listed: its description is
+            // what the agent is given. `o` opens its project.
+            Pick::Task {
+                project, target, ..
+            } => Some(Request::Load(Query::task(&project, &target))),
+            Pick::Scan { id } => Some(Request::Load(Query::Scan { id })),
+            Pick::Route { revision, .. } => Some(Request::Load(Query::RouteDoc { revision })),
+            Pick::Campaign { name } => Some(Request::Load(Query::Campaign { name })),
+            other => other
+                .project()
+                .map(|p| self.open_project(p.to_string(), "enter")),
+        }
+    }
+
+    /// Takes a detail's step: opens what it names, or does its act, asking
+    /// as the act's key asks.
+    fn take_step(&mut self, step: screen::Step) -> Option<Request> {
+        self.mode = Mode::Normal;
+        self.note(usage::Event::new("tui", "open").name("step"));
+        let Some(act) = step.act else {
+            return self.open_pick(step.pick);
+        };
+        if act.on_row() && !screen::fits(act, &step.pick) {
+            self.say("That step no longer applies.", Tone::Warn);
+            return None;
+        }
+        let ask = keys::BINDINGS
+            .iter()
+            .find(|b| b.command == Command::Act(act))
+            .map_or(Ask::Nothing, |b| b.ask);
+        self.advance = None;
+        self.begin(act, ask, step.pick, Vec::new())
+    }
+
     fn begin(&mut self, act: Act, ask: Ask, pick: Pick, pane: Vec<Item>) -> Option<Request> {
         self.acting(act);
         match ask {
@@ -1605,9 +1647,9 @@ impl App {
                 return hints(p, &pairs);
             }
             Mode::Detail { screen, .. } => {
-                let pick = match &screen.body {
-                    Body::Detail(d) => d.pick.clone(),
-                    Body::Panes(_) => Pick::Nothing,
+                let (pick, step, cancel) = match &screen.body {
+                    Body::Detail(d) => (d.pick.clone(), d.step.clone(), d.cancel()),
+                    Body::Panes(_) => (Pick::Nothing, None, None),
                 };
                 let mut fit: Vec<&keys::Binding> = keys::on_tab(self.tab)
                     .iter()
@@ -1621,6 +1663,13 @@ impl App {
                     .iter()
                     .map(|b| (b.key, keys::label(b, self.integration)))
                     .collect();
+                if let Some(cancel) = &cancel {
+                    pairs.retain(|(key, _)| *key != "s");
+                    pairs.insert(0, ("s", cancel.label.as_str()));
+                }
+                if let Some(step) = &step {
+                    pairs.insert(0, ("Enter", step.label.as_str()));
+                }
                 if matches!(pick, Pick::Run { .. }) {
                     pairs.push(("v", "diff in pager"));
                 }
@@ -2043,6 +2092,20 @@ impl App {
         let mut lines: Vec<Line> = Vec::new();
         if let Some(n) = &d.notice {
             lines.push(Line::styled(n.clone(), p.tone(Tone::Warn)));
+        }
+        if let Some(step) = &d.step {
+            lines.push(Line::from(vec![
+                Span::styled("Enter ", p.accent().add_modifier(Modifier::BOLD)),
+                Span::raw(step.label.clone()),
+            ]));
+        }
+        if let Some(cancel) = d.cancel() {
+            lines.push(Line::from(vec![
+                Span::styled("s     ", p.accent().add_modifier(Modifier::BOLD)),
+                Span::raw(cancel.label),
+            ]));
+        }
+        if d.notice.is_some() || d.step.is_some() {
             lines.push(Line::raw(""));
         }
         let width = d
@@ -3084,6 +3147,7 @@ mod tests {
                 command: Some("pma review 4".into()),
                 subject: Subject::Run {
                     fixing: false,
+                    clone: false,
                     empty: false,
                     id: 4,
                     state: "ready".into(),
@@ -3108,6 +3172,7 @@ mod tests {
             exit_code: None,
             awaiting: None,
             project: None,
+            waits: None,
         }
     }
 
@@ -3195,6 +3260,8 @@ mod tests {
             id: 6,
             text: Some("plan abc".into()),
             awaiting: false,
+            waits: None,
+            step: None,
         }));
         assert!(!app.idle(), "a detail holds off refreshes");
         assert!(screen_text(&mut app).contains("plan abc"));
@@ -3587,6 +3654,8 @@ mod tests {
             id: 1,
             text: None,
             awaiting: false,
+            waits: None,
+            step: None,
         }));
         let Mode::Detail { screen: s, .. } = app.mode.clone() else {
             panic!("a detail");
@@ -4428,6 +4497,7 @@ mod tests {
             id: 4,
             clean: false,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "b".into(),
@@ -4444,6 +4514,7 @@ mod tests {
                 body: Body::Detail(Box::new(Detail {
                     title: "#4".into(),
                     pick,
+                    step: None,
                     badge: None,
                     notice: None,
                     fields: Vec::new(),
@@ -4479,6 +4550,81 @@ mod tests {
             }),
             "E from the detail"
         );
+    }
+
+    /// On a detail of something waiting, Enter takes its step: it opens what
+    /// the item waits for, or asks before the act that frees it. With no
+    /// step, Enter closes the detail.
+    #[test]
+    fn enter_takes_a_waiting_items_step() {
+        let detail = |step: Option<screen::Step>| Mode::Detail {
+            screen: Screen {
+                tab: None,
+                header: None,
+                summary: Vec::new(),
+                body: Body::Detail(Box::new(Detail {
+                    title: "Job #5".into(),
+                    pick: Pick::Job {
+                        id: 5,
+                        awaiting: false,
+                    },
+                    step,
+                    badge: None,
+                    notice: Some("Queued: it waits behind job #4.".into()),
+                    fields: Vec::new(),
+                    sections: Vec::new(),
+                })),
+            },
+            scroll: 0,
+        };
+        let mut app = App::new();
+        app.loaded(Ok(next_view()));
+        app.mode = detail(Some(screen::Step {
+            label: "open job #4".into(),
+            pick: Pick::Job {
+                id: 4,
+                awaiting: false,
+            },
+            act: None,
+            command: None,
+        }));
+        assert!(screen_text(&mut app).contains("Enter open job #4"));
+        assert_eq!(
+            app.key("Enter"),
+            Some(Request::Load(Query::JobLog { id: 4 }))
+        );
+        app.mode = detail(Some(screen::Step {
+            label: "start the job runner".into(),
+            pick: Pick::Nothing,
+            act: Some(Act::StartRunner),
+            command: None,
+        }));
+        assert_eq!(app.key("Enter"), Some(Request::Act(Action::StartRunner)));
+        // A waiting job can also be dropped: `s` asks, then stops it.
+        app.mode = detail(Some(screen::Step {
+            label: "start the job runner".into(),
+            pick: Pick::Nothing,
+            act: Some(Act::StartRunner),
+            command: None,
+        }));
+        let text = screen_text(&mut app);
+        assert!(text.contains("s     cancel job #5"), "{text}");
+        assert_eq!(app.key("s"), None);
+        assert!(
+            matches!(
+                &app.mode,
+                Mode::Confirm {
+                    action: Action::StopJob { id: 5 },
+                    ..
+                }
+            ),
+            "asks first"
+        );
+        assert_eq!(app.key("y"), Some(Request::Act(Action::StopJob { id: 5 })));
+        app.mode = detail(None);
+        assert!(!screen_text(&mut app).contains("cancel job"));
+        assert_eq!(app.key("Enter"), None);
+        assert!(matches!(app.mode, Mode::Normal), "closed");
     }
 
     /// `#` lists the tags in use, and no scope first; the chosen tag narrows
@@ -4587,6 +4733,7 @@ mod tests {
             id,
             clean: false,
             fixing: false,
+            clone: false,
             empty: false,
             state: state.into(),
             project: "p".into(),

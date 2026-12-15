@@ -49,6 +49,8 @@ pub enum Subject {
     Run {
         id: i64,
         fixing: bool,
+        /// It edited the project's clone: no pull request.
+        clone: bool,
         /// The agent changed nothing.
         empty: bool,
         state: String,
@@ -137,13 +139,18 @@ pub fn build(
         .filter(|r| {
             matches!(
                 r.state,
-                RunState::Ready | RunState::Failed | RunState::Approved | RunState::PrOpen
+                RunState::Ready
+                    | RunState::Failed
+                    | RunState::Approved
+                    | RunState::Staged
+                    | RunState::Committed
+                    | RunState::PrOpen
             )
         })
         .collect();
     let order = |r: &Run| match r.state {
         RunState::Ready | RunState::Failed => 0,
-        RunState::Approved => 1,
+        RunState::Approved | RunState::Staged | RunState::Committed => 1,
         _ => 2,
     };
     waiting.sort_by_key(|r| (order(r), r.id));
@@ -164,6 +171,14 @@ pub fn build(
                     None => "to publish".to_string(),
                 },
                 format!("pma pr {} | pma push {}", r.id, r.id),
+            ),
+            RunState::Staged => ("to commit".to_string(), format!("pma commit {}", r.id)),
+            RunState::Committed => (
+                match &r.error {
+                    Some(e) => format!("push failed: {}", report::truncate(e, 60)),
+                    None => "to push".to_string(),
+                },
+                format!("pma push {}", r.id),
             ),
             RunState::PrOpen => (
                 "to merge".to_string(),
@@ -186,6 +201,7 @@ pub fn build(
             subject: Subject::Run {
                 id: r.id,
                 fixing: r.fixing_pr().is_some(),
+                clone: r.workspace == crate::config::Workspace::Clone,
                 empty: r.changed_nothing(),
                 state: r.state.name().into(),
                 project: r.project.clone(),
@@ -226,6 +242,7 @@ pub fn flag_landed(next: &mut Next, runs: &[Run], failing: &[String]) {
             subject: Subject::Run {
                 id: r.id,
                 fixing: false,
+                clone: false,
                 empty: false,
                 state: r.state.name().into(),
                 project: r.project.clone(),
@@ -444,6 +461,9 @@ mod tests {
             run(4, RunState::Running),
             run(5, RunState::Merged),
             run(6, RunState::Failed),
+            run(7, RunState::Committed),
+            run(8, RunState::Staged),
+            run(9, RunState::Pushed),
         ];
         let next = build(&[], &runs, 100, |_| Taken::Free);
         let got: Vec<(&str, &str)> = next
@@ -457,6 +477,8 @@ mod tests {
                 ("#3", "pma review 3"),
                 ("#6", "pma review 6"),
                 ("#2", "pma pr 2 | pma push 2"),
+                ("#7", "pma push 7"),
+                ("#8", "pma commit 8"),
                 ("#1", "https://x/pull/1"),
             ]
         );

@@ -179,6 +179,8 @@ pub struct Job {
     pub awaiting: Option<Vec<String>>,
     /// The project the command is about, when it names one.
     pub project: Option<String>,
+    /// Why a queued job has not started. Not stored: `jobs::fill_waits` sets it.
+    pub waits: Option<crate::jobs::Wait>,
 }
 
 const JOB_COLUMNS: &str = "id, args, cwd, state, created_at, started_at, finished_at, pid, \
@@ -200,6 +202,7 @@ fn job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
             .get::<_, Option<String>>(9)?
             .and_then(|a| serde_json::from_str(&a).ok()),
         project: r.get(10)?,
+        waits: None,
     })
 }
 

@@ -222,7 +222,7 @@ pma report --by project     # also --by class, --by agent
 Watch three numbers:
 
 - **First-attempt pass rate.** Low in one project: its check or its task text is weak.
-- **Cost per accepted run.** High on simple tasks: route them to haiku.
+- **Cost per accepted run.** High on simple tasks: route them to haiku. `$11.78+2?` means 2 runs reported no cost, such as runs interrupted by Ctrl+C. The sum leaves them out.
 - **Review minutes.** Measured from first reading to decision. Record your own with `t` or `--minutes` when you reviewed outside `pma`.
 
 ## When something refuses
@@ -230,6 +230,7 @@ Watch three numbers:
 | Message or symptom | Cause | Action |
 |-|-|-|
 | Another command holds the lock | one agent-running command at a time | wait, or `pma job stop` |
+| A queued job does not start | `pma job log <id>` says what it waits for | the `next:` it prints, or `pma job stop <id>`; `Enter` or `s` on the job in the TUI or web |
 | `stage` refuses | the clone has staged changes | commit or unstage yours first |
 | `stage`/`push` refuses, base moved | you committed since the run | `pma pr 4`, or `pma close 4` and redo |
 | `reject` refuses in the clone | you committed, or edited the same lines | `pma close 4`, revert by hand if needed |

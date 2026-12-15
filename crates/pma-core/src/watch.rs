@@ -138,6 +138,9 @@ pub fn screen(state: &Path, jobs: &[Job], runs: &[Run], now: i64) -> String {
             j.state,
             j.args.join(" ")
         ));
+        if let Some(w) = &j.waits {
+            out.push_str(&format!("  it {}\n", w.text()));
+        }
     }
     let running = agents(state, runs, now);
     if running.is_empty() {

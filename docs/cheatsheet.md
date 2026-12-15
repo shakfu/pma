@@ -172,6 +172,8 @@ pma workflow run review-fix alpha --local --unattended --detach
 | `H` / `T` | the run's pane or tab / take over | `Esc` | back |
 | `E` | project in `$EDITOR`, re-read on exit (TUI only) | `S` | shell in project, in a pane or tab if integrated; re-read on exit |
 
+A queued job that has not started, or a run whose agent waits for you, says why when opened. `Enter` there takes the one step that frees it: open what it waits for, push a run already approved, raise `max_parallel`, start a missing job runner (`R` on activity), or open the agent's pane. On a job, `s` cancels it instead. `pma job` and `pma job log <id>` print the same reason and step.
+
 All typing happens on the bottom line, as in vim: `:` a command, `/` the list filter, `>` the text an act asks for.
 
 Type a command by name after `:`; `Tab` completes it, then cycles the matches. An argument takes the place of the prompt: `:add-note buy milk`, `:project audio`, `:scope rust`, `:filter ci`. A unique prefix runs (`:hist`); `:q` quits. Only commands that apply to the selected row are offered.

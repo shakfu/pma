@@ -97,7 +97,7 @@ fn spawn_runner() -> Result<()> {
 }
 
 /// What a job needs to itself while it runs.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Needs {
     /// Reads and writes no worktree a run holds.
     Nothing,
@@ -132,71 +132,246 @@ fn interactive(job: &Job) -> bool {
         || job.args.iter().any(|a| a == "--interactive")
 }
 
-/// Whether a dispatch must wait for its clone: one run holds a clone until it
-/// is published or rejected. It stays queued rather than failing, and a later
-/// job in the project, which may be the push that frees the clone, goes first.
-fn waits_for_clone(store: &Store, job: &Job, project: &str) -> Result<bool> {
-    if job.args.first().is_none_or(|c| c != "dispatch")
-        || job.args.iter().any(|a| a == "--worktree" || a == "--local")
+/// Why a queued job has not started. `plan` gives it, and the runner starts
+/// whatever `plan` leaves unexplained, so what a screen says is what the
+/// runner does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    /// No runner is alive to start it.
+    NoRunner,
+    /// A run holds the project's clone until it is published or rejected.
+    Clone { run: i64 },
+    /// A job running in the same project.
+    Project { job: i64, project: String },
+    /// An earlier queued job that later ones may not overtake.
+    Behind { job: i64 },
+    /// Every `max_parallel` slot is in use.
+    Slots { used: usize, max: usize },
+    /// A running job: this one needs every project, or that one does.
+    Running { job: i64 },
+}
+
+impl Wait {
+    pub fn text(&self) -> String {
+        match self {
+            Wait::NoRunner => "waits for a job runner, and none is running".into(),
+            Wait::Clone { run } => format!("waits until run #{run} is published or rejected"),
+            Wait::Project { job, project } => {
+                format!("waits for job #{job} in {project} to finish")
+            }
+            Wait::Behind { job } => format!("waits behind job #{job}, queued before it"),
+            Wait::Slots { used, max } => {
+                format!("waits for a free slot: {used} of max_parallel {max} in use")
+            }
+            Wait::Running { job } => {
+                format!("waits for job #{job} to finish: one of them needs every project")
+            }
+        }
+    }
+}
+
+/// A job the runner has started, as `plan` reads it.
+#[derive(Debug, Clone, PartialEq)]
+struct Taken {
+    id: i64,
+    needs: Needs,
+    /// A person is driving it, so it takes none of `max_parallel`.
+    interactive: bool,
+}
+
+impl Taken {
+    fn of(job: &Job) -> Taken {
+        Taken {
+            id: job.id,
+            needs: needs(job),
+            interactive: interactive(job),
+        }
+    }
+}
+
+/// What the runner does with each queued job, in queue order: `None` starts
+/// it, `Some` says why it waits. Jobs in a project keep their order, and one
+/// that needs everything stops later ones from overtaking it, so it cannot
+/// wait forever. A job that starts counts as running for those after it, as
+/// it does once the runner has claimed it. `clone` names the run whose clone
+/// a job waits for; a later job in its project, which may be the push that
+/// frees the clone, may go first.
+fn plan(
+    queued: &[Job],
+    running: &[Taken],
+    slots: usize,
+    clone: impl Fn(&Job) -> Option<i64>,
+) -> Vec<(i64, Option<Wait>)> {
+    let mut running = running.to_vec();
+    // Each project's first holder: a running job, or a queued one that waits.
+    let mut held: Vec<(String, i64)> = running
+        .iter()
+        .filter_map(|r| match &r.needs {
+            Needs::Project(p) => Some((p.clone(), r.id)),
+            _ => None,
+        })
+        .collect();
+    let mut stopped: Option<i64> = None;
+    let mut out = Vec::new();
+    for job in queued {
+        if let Some(first) = stopped {
+            out.push((job.id, Some(Wait::Behind { job: first })));
+            continue;
+        }
+        let taken = Taken::of(job);
+        let everything = running.iter().find(|r| r.needs == Needs::Everything);
+        let wait = match &taken.needs {
+            Needs::Nothing => None,
+            Needs::Everything => running.first().map(|r| Wait::Running { job: r.id }),
+            Needs::Project(_) if everything.is_some() => {
+                everything.map(|r| Wait::Running { job: r.id })
+            }
+            Needs::Project(p) => {
+                let used = running
+                    .iter()
+                    .filter(|r| !r.interactive && matches!(r.needs, Needs::Project(_)))
+                    .count();
+                if let Some(run) = clone(job) {
+                    Some(Wait::Clone { run })
+                } else if let Some((_, h)) = held.iter().find(|(q, _)| q == p) {
+                    Some(match running.iter().any(|r| r.id == *h) {
+                        true => Wait::Project {
+                            job: *h,
+                            project: p.clone(),
+                        },
+                        false => Wait::Behind { job: *h },
+                    })
+                } else if !taken.interactive && used >= slots {
+                    held.push((p.clone(), job.id));
+                    Some(Wait::Slots { used, max: slots })
+                } else {
+                    held.push((p.clone(), job.id));
+                    None
+                }
+            }
+        };
+        match &wait {
+            None => running.push(taken),
+            Some(Wait::Running { .. }) => stopped = Some(job.id),
+            Some(_) => {}
+        }
+        out.push((job.id, wait));
+    }
+    out
+}
+
+/// The run whose clone each queued dispatch waits for, by job id.
+fn clone_holders(store: &Store, queued: &[Job]) -> Result<Vec<(i64, i64)>> {
+    let dispatches: Vec<&Job> = queued
+        .iter()
+        .filter(|j| {
+            j.args.first().is_some_and(|c| c == "dispatch")
+                && !j.args.iter().any(|a| a == "--worktree" || a == "--local")
+        })
+        .collect();
+    if dispatches.is_empty()
         || crate::api::config(store)?.workspace != crate::config::Workspace::Clone
     {
-        return Ok(false);
+        return Ok(Vec::new());
     }
-    let Some(row) = store.project(project)? else {
-        return Ok(false);
-    };
-    Ok(crate::dispatch::clone_busy(&store.runs()?, &row.path).is_some())
+    let runs = store.runs()?;
+    let mut out = Vec::new();
+    for job in dispatches {
+        let Some(project) = &job.project else {
+            continue;
+        };
+        let Some(row) = store.project(project)? else {
+            continue;
+        };
+        if let Some(run) = crate::dispatch::clone_busy(&runs, &row.path) {
+            out.push((job.id, run));
+        }
+    }
+    Ok(out)
+}
+
+/// `plan` over the store's jobs: what runs now, as the runner keeps it.
+fn planned(store: &Store, queued: &[Job], running: &[Taken]) -> Result<Vec<(i64, Option<Wait>)>> {
+    let slots = crate::api::config(store)?.max_parallel.max(1) as usize;
+    let holders = clone_holders(store, queued)?;
+    let clone = |j: &Job| holders.iter().find(|(id, _)| *id == j.id).map(|(_, r)| *r);
+    Ok(plan(queued, running, slots, clone))
+}
+
+/// Whether a runner is alive: the pid it wrote into its lock file runs.
+/// Read rather than locked, so a check never makes a starting runner find
+/// the lock held and exit.
+fn runner_alive(home: &std::path::Path) -> bool {
+    let pid = std::fs::read_to_string(home.join(RUNNER_LOCK)).unwrap_or_default();
+    let pid = pid.trim();
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// How long a queued job may go unclaimed before a missing runner is named:
+/// the one its queueing spawned takes a moment to start.
+const RUNNER_GRACE: i64 = 10;
+
+/// Sets `waits` on each queued job in `jobs`.
+pub fn fill_waits(store: &Store, jobs: &mut [Job]) -> Result<()> {
+    if !jobs.iter().any(|j| j.state == "queued") {
+        return Ok(());
+    }
+    let all = store.jobs(i64::MAX)?;
+    let mut queued: Vec<Job> = all
+        .iter()
+        .filter(|j| j.state == "queued")
+        .cloned()
+        .collect();
+    queued.sort_by_key(|j| j.id);
+    let running: Vec<Taken> = all
+        .iter()
+        .filter(|j| j.state == "running")
+        .map(Taken::of)
+        .collect();
+    let plan = planned(store, &queued, &running)?;
+    let alive = runner_alive(&store::home()?);
+    let now = crate::dates::now();
+    for job in jobs.iter_mut().filter(|j| j.state == "queued") {
+        job.waits = match alive || now - job.created_at < RUNNER_GRACE {
+            false => Some(Wait::NoRunner),
+            true => plan
+                .iter()
+                .find(|(id, _)| *id == job.id)
+                .and_then(|(_, w)| w.clone()),
+        };
+    }
+    Ok(())
+}
+
+/// Starts a runner for jobs queued while none was alive. One already running
+/// keeps the lock, and this one exits.
+pub fn start_runner() -> Result<String> {
+    spawn_runner()?;
+    Ok("job runner started".into())
 }
 
 /// A job taken, on its own thread.
 struct Running {
-    needs: Needs,
-    /// A person is driving it, so it takes none of `max_parallel`.
-    interactive: bool,
+    taken: Taken,
     thread: std::thread::JoinHandle<()>,
 }
 
-/// The oldest queued job that can start now. Jobs in a project keep their order,
-/// and one that needs everything stops later ones from overtaking it, so it
-/// cannot wait forever.
-fn next_job(store: &Store, running: &[Running], slots: usize) -> Result<Option<Job>> {
-    let everything = running.iter().any(|r| r.needs == Needs::Everything);
-    let used = running
-        .iter()
-        .filter(|r| !r.interactive && matches!(r.needs, Needs::Project(_)))
-        .count();
-    let mut held: Vec<&str> = running
-        .iter()
-        .filter_map(|r| match &r.needs {
-            Needs::Project(p) => Some(p.as_str()),
-            _ => None,
-        })
-        .collect();
+/// The oldest queued job that can start now, as `plan` decides.
+fn next_job(store: &Store, running: &[Running]) -> Result<Option<Job>> {
     let queued = store.queued_jobs()?;
-    for job in &queued {
-        match needs(job) {
-            Needs::Nothing => return Ok(Some(job.clone())),
-            Needs::Everything => {
-                if running.is_empty() {
-                    return Ok(Some(job.clone()));
-                }
-                return Ok(None);
-            }
-            Needs::Project(_) if everything => return Ok(None),
-            Needs::Project(project) => {
-                if waits_for_clone(store, job, &project)? {
-                    continue;
-                }
-                let free = !held.contains(&project.as_str());
-                if free && (interactive(job) || used < slots) {
-                    return Ok(Some(job.clone()));
-                }
-                // A later job in this project must not overtake this one.
-                held.push(job.project.as_deref().unwrap_or_default());
-            }
-        }
-    }
-    Ok(None)
+    let taken: Vec<Taken> = running.iter().map(|r| r.taken.clone()).collect();
+    let start = planned(store, &queued, &taken)?
+        .into_iter()
+        .find(|(_, wait)| wait.is_none())
+        .map(|(id, _)| id);
+    Ok(queued.into_iter().find(|j| Some(j.id) == start))
 }
 
 /// Runs queued jobs until none can ever start: none left, and none running. A
@@ -214,13 +389,12 @@ pub fn run() -> Result<()> {
         let mut running: Vec<Running> = Vec::new();
         loop {
             running.retain(|r| !r.thread.is_finished());
-            let slots = crate::api::config(&store)?.max_parallel.max(1) as usize;
-            if let Some(job) = next_job(&store, &running, slots)? {
+            if let Some(job) = next_job(&store, &running)? {
                 let Some(job) = store.claim_job(job.id)? else {
                     continue;
                 };
-                let (needs, interactive) = (needs(&job), interactive(&job));
-                let scope = match &needs {
+                let taken = Taken::of(&job);
+                let scope = match &taken.needs {
                     Needs::Nothing => Scope::None,
                     Needs::Project(p) => Scope::Project(p.clone()),
                     Needs::Everything => Scope::All,
@@ -239,11 +413,7 @@ pub fn run() -> Result<()> {
                         eprintln!("job {}: notify: {e}", job.id);
                     }
                 });
-                running.push(Running {
-                    needs,
-                    interactive,
-                    thread,
-                });
+                running.push(Running { taken, thread });
                 continue;
             }
             if running.is_empty() && !store.has_queued_jobs()? {
@@ -415,6 +585,9 @@ pub fn list(jobs: &[Job]) -> String {
                 j.id, j.id
             ));
         }
+        if let Some(w) = &j.waits {
+            out.push_str(&format!("      it {}\n", w.text()));
+        }
     }
     out
 }
@@ -456,7 +629,125 @@ mod tests {
             exit_code: None,
             awaiting: None,
             project: project.map(String::from),
+            waits: None,
         }
+    }
+
+    fn queued(id: i64, args: &[&str], project: Option<&str>) -> Job {
+        Job {
+            id,
+            ..job(args, project)
+        }
+    }
+
+    fn taken(id: i64, args: &[&str], project: Option<&str>) -> Taken {
+        Taken::of(&queued(id, args, project))
+    }
+
+    const NO_CLONE: fn(&Job) -> Option<i64> = |_| None;
+
+    /// A job in a project waits for the one running there, a full set of
+    /// slots holds back another project, and a job queued behind that one
+    /// stays behind it. A job that needs no lock starts.
+    #[test]
+    fn plan_says_why_each_queued_job_waits() {
+        let running = [taken(1, &["dispatch", "a:1"], Some("a"))];
+        let q = [
+            queued(2, &["dispatch", "a:2"], Some("a")),
+            queued(3, &["dispatch", "b:1"], Some("b")),
+            queued(4, &["dispatch", "b:2"], Some("b")),
+            queued(5, &["scan"], None),
+        ];
+        assert_eq!(
+            plan(&q, &running, 1, NO_CLONE),
+            [
+                (
+                    2,
+                    Some(Wait::Project {
+                        job: 1,
+                        project: "a".into()
+                    })
+                ),
+                (3, Some(Wait::Slots { used: 1, max: 1 })),
+                (4, Some(Wait::Behind { job: 3 })),
+                (5, None),
+            ]
+        );
+        // With a slot free, #3 starts, and #4 then waits for it to finish.
+        assert_eq!(
+            plan(&q, &running, 2, NO_CLONE)[1..3],
+            [
+                (3, None),
+                (
+                    4,
+                    Some(Wait::Project {
+                        job: 3,
+                        project: "b".into()
+                    })
+                ),
+            ]
+        );
+    }
+
+    /// A dispatch waits for the run holding its clone, and a later job in its
+    /// project, which may be the push that frees the clone, goes first.
+    #[test]
+    fn a_held_clone_lets_a_later_job_overtake() {
+        let q = [
+            queued(2, &["dispatch", "a:2"], Some("a")),
+            queued(3, &["push", "9"], Some("a")),
+        ];
+        let held = |j: &Job| (j.id == 2).then_some(9);
+        assert_eq!(
+            plan(&q, &[], 2, held),
+            [(2, Some(Wait::Clone { run: 9 })), (3, None)]
+        );
+    }
+
+    /// A job that needs every project waits for whatever runs, and nothing
+    /// queued after it overtakes it; while one runs, a project's job waits.
+    #[test]
+    fn a_job_over_every_project_runs_alone() {
+        let workflow = ["workflow", "run", "review", "a"];
+        let q = [queued(2, &workflow, None), queued(3, &["scan"], None)];
+        assert_eq!(
+            plan(&q, &[taken(1, &["scan"], None)], 2, NO_CLONE),
+            [
+                (2, Some(Wait::Running { job: 1 })),
+                (3, Some(Wait::Behind { job: 2 })),
+            ]
+        );
+        assert_eq!(plan(&q[..1], &[], 2, NO_CLONE), [(2, None)]);
+        let q = [queued(2, &["dispatch", "a:1"], Some("a"))];
+        assert_eq!(
+            plan(&q, &[taken(1, &workflow, None)], 2, NO_CLONE),
+            [(2, Some(Wait::Running { job: 1 }))]
+        );
+    }
+
+    /// A person drives an interactive dispatch, so it takes no slot.
+    #[test]
+    fn an_interactive_job_takes_no_slot() {
+        let running = [taken(1, &["dispatch", "a:1"], Some("a"))];
+        let q = [queued(2, &["dispatch", "b:1", "--interactive"], Some("b"))];
+        assert_eq!(plan(&q, &running, 1, NO_CLONE), [(2, None)]);
+    }
+
+    /// The runner is alive while the pid in its lock file runs; a missing
+    /// file or a pid that exited is none.
+    #[test]
+    fn a_runner_is_alive_while_its_pid_runs() {
+        let dir = std::env::temp_dir().join(format!("pma-runner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!runner_alive(&dir), "no lock file");
+        std::fs::write(dir.join(RUNNER_LOCK), std::process::id().to_string()).unwrap();
+        assert!(runner_alive(&dir), "this process");
+        let mut gone = Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        std::fs::write(dir.join(RUNNER_LOCK), pid.to_string()).unwrap();
+        assert!(!runner_alive(&dir), "an exited pid");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A shell waits on a person for as long as they like, so it holds no

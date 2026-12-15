@@ -318,7 +318,7 @@ function pickNamed(open) {
   if (i < 0 || !v) return null;
   if (["run", "job", "scan"].includes(kind) && !Number.isInteger(n)) return null;
   return {
-    run: { kind, id: n, clean: false, fixing: false, empty: false, state: "", project: "" },
+    run: { kind, id: n, clean: false, fixing: false, clone: false, empty: false, state: "", project: "" },
     job: { kind, id: n, awaiting: false },
     scan: { kind, id: n },
     route: { kind, revision: n, active: false },
@@ -501,6 +501,16 @@ async function openDetail(pick, asked) {
     toast(e.message, "bad");
   }
   draw();
+}
+
+// Takes the step a detail of something waiting names: opens what it waits
+// for, or does the act that frees it, asked as that act's key asks.
+function takeStep(step) {
+  note({ ev: "open", name: "step" });
+  if (!step.act) return openDetail(step.pick, true);
+  const b = S.keys.bindings.find((k) => k.command.kind === "act" && k.command.act === step.act);
+  if (!b) return toast(`No key does ${step.act}.`, "bad");
+  return act(b, "", step.pick);
 }
 
 // `pma help <words>` in the detail, as the CLI prints it.
@@ -686,7 +696,9 @@ function drawDetail(toolbar, content) {
   const dt = s.body.detail;
   const back = onTab().find((b) => b.command.kind === "Back");
   toolbar.append(el("button", { class: "button", type: "button", onclick: () => run(back) }, "Back", el("kbd", {}, "Esc")));
-  const own = acts(true).filter((b) => S.detail.acts.includes(b.command.act));
+  // A waiting job's stop is offered below as its cancel, not twice.
+  const own = acts(true).filter((b) => S.detail.acts.includes(b.command.act)
+    && !(dt.cancel && b.command.act === dt.cancel.act));
   if (own.length) toolbar.append(el("span", { class: "sep", "aria-hidden": "true" }));
   rowButtons(toolbar, own, dt.next);
   const head = el("header", { class: "detail-head" },
@@ -696,6 +708,13 @@ function drawDetail(toolbar, content) {
     el("h2", {}, ...inline(dt.title)));
   const box = el("article", { class: "detail" }, head);
   if (dt.notice) box.append(el("div", { class: "notice", role: "alert" }, dt.notice));
+  if (dt.step) {
+    box.append(el("p", { class: "step" },
+      el("button", { class: "button primary", type: "button", onclick: () => takeStep(dt.step) },
+        label(dt.step.label), el("kbd", {}, "Enter")),
+      dt.cancel ? el("button", { class: "button", type: "button", onclick: () => takeStep(dt.cancel) },
+        label(dt.cancel.label), el("kbd", {}, "s")) : null));
+  }
   if (dt.fields.length) box.append(fieldList(dt.fields));
   for (const sec of dt.sections) {
     const body = sec.kind === "diff" ? diffNode(sec.text)
@@ -948,7 +967,9 @@ function shortcuts() {
 // ---------------------------------------------------------------- acting
 
 // `typed`: the input given on a `:` line, in place of the prompt or list.
-async function act(b, typed = "") {
+// `over`: the row to act on in place of the detail or selection, as a
+// detail's step names it.
+async function act(b, typed = "", over = null) {
   const name = b.command.act;
   if (typed && !["text", "choose"].includes(b.ask.kind)) {
     toast(`\`${b.name}\` takes no argument.`, "warn");
@@ -956,10 +977,10 @@ async function act(b, typed = "") {
   }
   const overMarks = runsMarked() ? name === "ForgetRun"
     : MARK_ACTS.includes(name) || ((name === "Run" || name === "Configure") && S.tab === "projects");
-  const marked = overMarks && S.marks.length > 0 && !S.detail;
+  const marked = overMarks && S.marks.length > 0 && !S.detail && !over;
   // A decision from a run's detail: the next ready run follows it.
-  let decided = S.detail && b.command.decides ? S.detail.pick.id : null;
-  const pick = marked ? markedPick() : currentPick();
+  let decided = S.detail && !over && b.command.decides ? S.detail.pick.id : null;
+  const pick = over || (marked ? markedPick() : currentPick());
   let input = typed;
   try {
     if (name === "Cli") {
@@ -1201,11 +1222,25 @@ function onKey(e) {
   // Tab moves between panes only where the table binds it and nothing has
   // focus; from a button or a link it moves the browser's focus as usual.
   if (e.key === "Tab" && e.target !== document.body) return;
+  // Over a waiting job, `s` cancels it, on any tab.
+  const cancel = S.detail && S.detail.screen.body.detail.cancel;
+  if (cancel && e.key === "s") {
+    e.preventDefault();
+    takeStep(cancel);
+    return;
+  }
   const b = lookup(e.key === "Tab" && e.shiftKey ? "BackTab" : e.key);
   if (!b) return;
   if (e.key === "Enter" && e.target instanceof HTMLButtonElement) return;
   // Space on a focused button or checkbox presses it, as the browser does.
   if (e.key === " " && (e.target instanceof HTMLButtonElement || e.target instanceof HTMLInputElement)) return;
+  // Over a detail of something waiting, Enter takes the step that frees it.
+  const step = S.detail && S.detail.screen.body.detail.step;
+  if (step && e.key === "Enter") {
+    e.preventDefault();
+    takeStep(step);
+    return;
+  }
   // Over a detail, only its own acts and Back apply; the tables beneath
   // are not what the eye is on.
   if (S.detail && !(b.command.kind === "Back" || b.command.kind === "Help"

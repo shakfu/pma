@@ -193,9 +193,15 @@ pub fn table_of(runs: &[Run], attempts: &[Attempt], by: By) -> Option<(String, V
     };
     let infra = ids("rejected for infrastructure", &total.infra);
     let closed = ids("closed without a decision", &total.closed);
+    // The cost cell's `+N?`, which reads as a typo unexplained.
+    let unknown = match total.cost_unknown {
+        0 => String::new(),
+        1 => "; cost +1?: 1 run reported no cost, left out of the sum".into(),
+        n => format!("; cost +{n}?: {n} runs reported no cost, left out of the sum"),
+    };
     let ci = ci_line(&done);
     Some((
-        format!("{share}{pending}{applied}{infra}{closed}{ci}"),
+        format!("{share}{pending}{applied}{infra}{closed}{unknown}{ci}"),
         rows,
     ))
 }
@@ -397,6 +403,10 @@ mod tests {
         let runs = [a, run(2, Class::Mechanical, RunState::Merged)];
         let out = report(&runs, &[], By::Class);
         assert!(out.contains("$0.10+1?"), "{out}");
+        assert!(
+            out.contains("cost +1?: 1 run reported no cost, left out of the sum"),
+            "{out}"
+        );
     }
 
     /// Landed runs are counted by what CI said of their commit, fix-CI runs

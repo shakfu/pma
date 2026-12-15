@@ -2189,6 +2189,26 @@ fn a_dispatch_waits_for_its_clone() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     let jobs = env.ok(&["job"]);
     assert!(jobs.contains("queued"), "still waiting: {jobs}");
+    // It says what it waits for, which "queued" alone does not.
+    assert!(
+        jobs.contains("waits until run #1 is published or rejected"),
+        "{jobs}"
+    );
+    let id = jobs
+        .lines()
+        .find(|l| l.contains("queued"))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap()
+        .trim_start_matches('#')
+        .to_string();
+    assert_eq!(
+        env.ok(&["job", "log", &id]),
+        format!(
+            "job {id} is queued: it waits until run #1 is published or rejected\n\
+             next: pma review 1\n\
+             or cancel it: pma job stop {id}\n"
+        )
+    );
 
     env.ok(&["review", "1", "--reject", "-y"]);
     let started = std::time::Instant::now();

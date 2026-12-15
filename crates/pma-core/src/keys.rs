@@ -92,6 +92,8 @@ pub enum Act {
     RejectRun,
     AddReviewTime,
     SettlePrs,
+    /// Starts a job runner when none is alive to take queued jobs.
+    StartRunner,
     StopJob,
     ApproveJob,
     StopWorkflow,
@@ -174,12 +176,13 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Act; 55] = [
+    pub const ALL: [Act; 56] = [
         Act::ApproveRun,
         Act::ApproveRuns,
         Act::RejectRun,
         Act::AddReviewTime,
         Act::SettlePrs,
+        Act::StartRunner,
         Act::StopJob,
         Act::ApproveJob,
         Act::StopWorkflow,
@@ -262,6 +265,7 @@ impl Act {
                 | Act::Sync
                 | Act::AddNote
                 | Act::SettlePrs
+                | Act::StartRunner
                 | Act::ApproveRuns
                 | Act::PushApproved
                 | Act::StartWorkflow
@@ -317,6 +321,7 @@ impl Act {
             Action::CloseRuns { .. } => &[Act::ForgetRun],
             Action::AddReviewTime { .. } => &[Act::AddReviewTime],
             Action::SettlePrs => &[Act::SettlePrs],
+            Action::StartRunner => &[Act::StartRunner],
             Action::MergePr { .. } => &[Act::Merge],
             Action::FixConflicts { .. } => &[Act::FixConflicts],
             Action::StopJob { .. } => &[Act::StopJob],
@@ -764,6 +769,14 @@ pub static BINDINGS: &[Binding] = &[
     // the row it is pressed on, and `lookup` tells them apart by the row.
     on("a", JOBS, Act::ApproveJob, Ask::Nothing, "approve plan"),
     on("s", JOBS, Act::StopJob, Ask::Confirm, "stop"),
+    // A runner is spawned with each job queued; this is for one that died.
+    on(
+        "R",
+        &[Tab::Activity],
+        Act::StartRunner,
+        Ask::Nothing,
+        "start job runner",
+    ),
     // A workflow instance.
     on(
         "r",
@@ -1395,6 +1408,7 @@ mod tests {
                 id: 1,
                 clean: true,
                 fixing: false,
+                clone: false,
                 empty: false,
                 state: "ready".into(),
                 project: "p".into(),
@@ -1544,6 +1558,7 @@ mod tests {
             id: 51,
             clean: true,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "argdec".into(),
@@ -1565,6 +1580,7 @@ mod tests {
             id: 1,
             clean: true,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "p".into(),
@@ -1641,6 +1657,7 @@ mod tests {
             id: 1,
             clean: true,
             fixing: false,
+            clone: false,
             empty: false,
             state: "ready".into(),
             project: "p".into(),

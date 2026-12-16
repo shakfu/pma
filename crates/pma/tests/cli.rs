@@ -9638,7 +9638,8 @@ fn a_pushed_ci_fix_is_judged_by_ci_on_its_commit() {
 /// of 100 runs on `main`; `release` (12) and `nightly` (13) have no run in it,
 /// and each takes 2 s to read alone. With MOVED the window starts after the
 /// first scan's newest run; with SHORT it holds 5 runs, every run on `main`;
-/// with NONE the repository has no workflows.
+/// with NONE the repository has no workflows. Each rare workflow's read waits
+/// up to 10 s for the other's to start, and writes to OVERLAP if it did.
 const WINDOW_GH: &str = r#"#!/bin/sh
 echo "$*" >> 'LOG'
 u=https://github.com/me/alpha/actions/runs
@@ -9648,8 +9649,14 @@ case "$1 $2" in
     echo '[{"id":11,"name":"test","state":"active"},{"id":12,"name":"release","state":"active"},{"id":13,"name":"nightly","state":"active"}]' ;;
   "run list")
     case "$*" in
-      *"--workflow 12"*) sleep 2; printf "12\tcompleted\tfailure\t$u/5\t2026-10-01T00:00:00Z\n" ;;
-      *"--workflow 13"*) sleep 2; printf "13\tcompleted\tsuccess\t$u/6\t2026-10-02T00:00:00Z\n" ;;
+      *"--workflow 12"*) touch 'STARTED.12'; i=0
+        while [ ! -e 'STARTED.13' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+        [ -e 'STARTED.13' ] && echo 12 >> 'OVERLAP'
+        printf "12\tcompleted\tfailure\t$u/5\t2026-10-01T00:00:00Z\n" ;;
+      *"--workflow 13"*) touch 'STARTED.13'; i=0
+        while [ ! -e 'STARTED.12' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+        [ -e 'STARTED.12' ] && echo 13 >> 'OVERLAP'
+        printf "13\tcompleted\tsuccess\t$u/6\t2026-10-02T00:00:00Z\n" ;;
       *)
         if [ -e 'MOVED' ]; then new=2026-11-14T13:00:00Z; old=2026-11-12T00:00:00Z
         else new=2026-11-10T00:00:00Z; old=2026-11-01T00:00:00Z; fi
@@ -9669,7 +9676,15 @@ fn a_scan_reads_rare_workflows_alone_once_and_in_parallel() {
     let s = Scratch::new("ci-window");
     let flag = |name: &str| s.0.join(name);
     let mut gh = WINDOW_GH.to_string();
-    for name in ["LOG", "MOVED", "SHORT", "NONE"] {
+    for name in [
+        "LOG",
+        "MOVED",
+        "SHORT",
+        "NONE",
+        "STARTED.12",
+        "STARTED.13",
+        "OVERLAP",
+    ] {
         gh = gh.replace(&format!("'{name}'"), &format!("'{}'", flag(name).display()));
     }
     let (env, _, alpha) = dispatch_env(&s, &[("gh", &gh)]);
@@ -9683,14 +9698,12 @@ fn a_scan_reads_rare_workflows_alone_once_and_in_parallel() {
     let alone = |log: &str| log.lines().filter(|l| l.contains("--workflow")).count();
     let ci = || env.ok(&["next"]);
 
-    let started = std::time::Instant::now();
     env.ok(&["scan"]);
-    let took = started.elapsed();
     assert_eq!(alone(&calls()), 2);
-    assert!(
-        took < std::time::Duration::from_millis(3500),
-        "read at once: {took:?}"
-    );
+    // Read one after the other, the first read ends before the second starts,
+    // so only the second sees the other.
+    let overlap = fs::read_to_string(flag("OVERLAP")).unwrap_or_default();
+    assert_eq!(overlap.lines().count(), 2, "read at once: {overlap:?}");
     assert!(ci().contains("fix CI: release"));
 
     env.ok(&["scan"]);

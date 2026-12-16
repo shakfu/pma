@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.0]
+
 Upgrading from 0.10:
 
 - The database moves from schema 48 to 49 on first open. `pma` adds `interactive_args` to each `claude` worker in `settings.toml` that lacks it, and says so.
@@ -117,6 +119,8 @@ Upgrading from 0.10:
 - A full scan of 117 projects makes 205 to 223 `gh` calls instead of 311, and takes 24 to 26 s instead of 38 s. A repository with no active workflow gets no `run list`. A project's per-workflow reads run in parallel. A workflow read alone is cached in `ci_alone`. It is reused while the 100-run window reaches back to that read, so any newer run of it would be in the window, and for at most 24 h, which bounds a re-run of an old run. A window under 100 runs holds every run, so a workflow missing from it is not asked about. Measurements and the options not built: `docs/dev/gh-optimize.md`.
 
 ### Fixed
+
+- rusqlite 0.41 bundles a SQLite patched for CVE-2026-119375 (RUSTSEC-2026-0459). Lockfile updates clear three `serde_json` advisories (RUSTSEC-2026-0649, -0650, -0659), a `rustix` soundness advisory, and four yanked crates.
 
 - A staged or committed run left "Waiting on you", so a run committed from the web showed only on its project's page. Both now stay there, with commit or push as the next step. (gh:9)
 

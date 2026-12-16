@@ -385,7 +385,7 @@ impl App {
 
     /// Moves each of tab `t`'s cursors to its first row, the best match
     /// once filtered. A refresh keeps the cursor; a new filter does not.
-    fn to_best(&mut self, t: usize) {
+    fn select_best(&mut self, t: usize) {
         for state in &mut self.selected[t] {
             state.select(Some(0));
         }
@@ -803,7 +803,7 @@ impl App {
                     }
                     k => {
                         if edit(self.filter[t].get_or_insert_default(), &mut self.caret, k) {
-                            self.to_best(t);
+                            self.select_best(t);
                             self.refilter(t);
                         }
                     }
@@ -1032,7 +1032,7 @@ impl App {
                 self.status = None;
                 if !arg.is_empty() {
                     self.filter[t] = Some(arg.to_string());
-                    self.to_best(t);
+                    self.select_best(t);
                     self.refilter(t);
                     return None;
                 }

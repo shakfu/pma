@@ -1,6 +1,6 @@
 use super::*;
 
-const VERSION: i64 = 57;
+const VERSION: i64 = 58;
 
 const SCHEMA: &str = "
 CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -497,6 +497,10 @@ const CI_PENDING: &str = "ALTER TABLE projects ADD COLUMN ci_pending TEXT NOT NU
 /// fetch; `None` without an upstream (gh:10).
 const BEHIND: &str = "ALTER TABLE projects ADD COLUMN behind INTEGER;";
 
+/// Version 58. What the agent reported of its last attempt, as
+/// `agent_report::AgentReport::to_json` writes it; null when it wrote none.
+const AGENT_REPORT: &str = "ALTER TABLE runs ADD COLUMN agent_report TEXT;";
+
 /// Version 49. How a worker starts a session a person drives, as a JSON array.
 const INTERACTIVE_ARGS: &str =
     "ALTER TABLE agents ADD COLUMN interactive_args TEXT NOT NULL DEFAULT '[]';";
@@ -846,6 +850,7 @@ pub(super) fn migrate(conn: &Connection, path: &Path) -> Result<()> {
                 CI_PENDING,
                 SETTINGS_LEVEL,
                 BEHIND,
+                AGENT_REPORT,
             ];
             let tx = conn.unchecked_transaction()?;
             for step in &steps[version as usize..] {
@@ -1419,9 +1424,10 @@ mod tests {
         }
     }
 
-    /// Undoes versions 52 to 55, for a test that rewinds the schema past
-    /// them.
+    /// Undoes the schema changes of versions 52 onward, for a test that
+    /// rewinds the schema past them.
     const UNDO_CI_VERDICT: &str = "
+        ALTER TABLE runs DROP COLUMN agent_report;
         ALTER TABLE projects DROP COLUMN behind;
         ALTER TABLE projects DROP COLUMN ci_pending;
         ALTER TABLE runs DROP COLUMN pr_head;
@@ -1675,7 +1681,8 @@ mod tests {
                 .conn
                 .execute_batch(
                     "ALTER TABLE projects DROP COLUMN ci_pending;
-                         ALTER TABLE projects DROP COLUMN behind;",
+                         ALTER TABLE projects DROP COLUMN behind;
+                     ALTER TABLE runs DROP COLUMN agent_report;",
                 )
                 .unwrap();
             store.conn.pragma_update(None, "user_version", 53).unwrap();
@@ -1721,7 +1728,8 @@ mod tests {
                     .conn
                     .execute_batch(
                         "ALTER TABLE projects DROP COLUMN ci_pending;
-                         ALTER TABLE projects DROP COLUMN behind;",
+                         ALTER TABLE projects DROP COLUMN behind;
+                     ALTER TABLE runs DROP COLUMN agent_report;",
                     )
                     .unwrap();
                 store.conn.pragma_update(None, "user_version", 53).unwrap();
@@ -1769,7 +1777,8 @@ mod tests {
                 .execute_batch(
                     "ALTER TABLE runs DROP COLUMN pr_head;
                      ALTER TABLE projects DROP COLUMN ci_pending;
-                     ALTER TABLE projects DROP COLUMN behind;",
+                     ALTER TABLE projects DROP COLUMN behind;
+                     ALTER TABLE runs DROP COLUMN agent_report;",
                 )
                 .unwrap();
             store.conn.pragma_update(None, "user_version", 52).unwrap();

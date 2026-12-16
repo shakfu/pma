@@ -133,7 +133,7 @@ impl Store {
                 changed_paths = ?17, scope_error = ?18, approved_tree = ?19,
                 approved_head = ?20, approved_by = ?21, reviewed_tree = ?22, infra = ?23,
                 base = ?25, denied = ?26, verify_base_ok = ?27, verify_base_seconds = ?28,
-                pr_head = ?29
+                pr_head = ?29, agent_report = ?30
              WHERE id = ?1 AND (?24 IS NULL OR state = ?24)",
             params![
                 run.id,
@@ -167,6 +167,7 @@ impl Store {
                 run.verify_base_ok,
                 run.verify_base_seconds,
                 run.pr_head,
+                run.agent_report.as_ref().map(|r| r.to_json()),
             ],
         )?;
         if written == 0 {
@@ -310,7 +311,7 @@ impl Store {
                     workflow_instance, node, unit, lap, preset, extra_args, git_snapshot,
                     reviewed_tree, infra, workspace, start, denied,
                     review_measured, pane, interactive, agent_state, room,
-                    landed_sha, landed_at, ci_before, ci_verdict, pr_head
+                    landed_sha, landed_at, ci_before, ci_verdict, pr_head, agent_report
              FROM runs ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -415,6 +416,10 @@ impl Store {
                     .as_deref()
                     .and_then(crate::ci_verdict::Verdict::parse),
                 pr_head: r.get(70)?,
+                agent_report: r
+                    .get::<_, Option<String>>(71)?
+                    .as_deref()
+                    .and_then(crate::agent_report::AgentReport::from_json),
                 items: Vec::new(),
             })
         })?;
@@ -727,6 +732,9 @@ pub struct Run {
     pub start: Option<String>,
     /// What the agent was refused in its last attempt.
     pub denied: Vec<String>,
+    /// What the agent reported of its last attempt; `None` when it wrote no
+    /// report.
+    pub agent_report: Option<crate::agent_report::AgentReport>,
     /// Seconds from each first reading to the decision on it.
     pub review_measured: Option<i64>,
     /// The herdr pane of the last attempt; it may since have closed.
@@ -853,6 +861,7 @@ impl Run {
             workspace: Workspace::Worktree,
             start: None,
             denied: Vec::new(),
+            agent_report: None,
             review_measured: None,
             pane: None,
             room: None,
@@ -962,6 +971,30 @@ mod tests {
         run.denied = vec!["git push".into()];
         store.update_run(&run).unwrap();
         assert_eq!(store.run(run.id).unwrap().denied, ["git push"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An agent's report reads back as written, and a later attempt with none
+    /// clears it.
+    #[test]
+    fn a_runs_agent_report_is_kept() {
+        use crate::agent_report::{AgentReport, Status};
+        let dir = scratch("agent-report");
+        let store = Store::open(&dir.join("p.db")).unwrap();
+        let mut run = Run::blank();
+        store.insert_run(&mut run).unwrap();
+        assert_eq!(store.run(run.id).unwrap().agent_report, None);
+        let report = AgentReport::Given {
+            status: Status::Partial,
+            remaining: vec!["docs".into()],
+            questions: vec!["Keep the flag?".into()],
+        };
+        run.agent_report = Some(report.clone());
+        store.update_run(&run).unwrap();
+        assert_eq!(store.run(run.id).unwrap().agent_report, Some(report));
+        run.agent_report = None;
+        store.update_run(&run).unwrap();
+        assert_eq!(store.run(run.id).unwrap().agent_report, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1109,6 +1142,7 @@ mod tests {
             workspace: Workspace::Worktree,
             start: None,
             denied: Vec::new(),
+            agent_report: None,
             review_measured: None,
             pane: None,
             room: None,

@@ -118,8 +118,40 @@ fn reasons(run: &Run, ci_judges: bool) -> Vec<String> {
             run.denied.join("; ")
         ));
     }
+    reasons.extend(report_reasons(run));
     reasons.extend(verify_reason(run, class, ci_judges));
     reasons
+}
+
+/// What the agent's own report holds a run for. A report can only add
+/// reasons: one that says `done` proves nothing, and none at all is today's
+/// run.
+fn report_reasons(run: &Run) -> Vec<String> {
+    use crate::agent_report::{AgentReport, Status};
+    match &run.agent_report {
+        None => Vec::new(),
+        Some(AgentReport::Unreadable(why)) => {
+            vec![format!("the agent's report is unreadable: {why}")]
+        }
+        Some(AgentReport::Given {
+            status,
+            remaining,
+            questions,
+        }) => {
+            let left = remaining.join("; ");
+            let mut out = Vec::new();
+            match (status, remaining.is_empty()) {
+                (Status::Done, true) => {}
+                (Status::Done, false) => out.push(format!("the agent reports work left: {left}")),
+                (s, true) => out.push(format!("the agent reports the task {}", s.name())),
+                (s, false) => out.push(format!("the agent reports the task {}: {left}", s.name())),
+            }
+            if !questions.is_empty() {
+                out.push(format!("the agent asks: {}", questions.join("; ")));
+            }
+            out
+        }
+    }
 }
 
 /// The base and head results read together. Base alone says whether the
@@ -171,6 +203,45 @@ mod tests {
             r[0].contains("denied 1 action") && r[0].contains("git status"),
             "{r:?}"
         );
+    }
+
+    /// The agent's own report holds a run that every check passed; a report
+    /// of `done` with nothing left adds nothing.
+    #[test]
+    fn an_agent_report_of_unfinished_work_is_worth_reading() {
+        use crate::agent_report::{AgentReport, Status};
+        let given = |status, remaining: &[&str], questions: &[&str]| AgentReport::Given {
+            status,
+            remaining: remaining.iter().map(|s| s.to_string()).collect(),
+            questions: questions.iter().map(|s| s.to_string()).collect(),
+        };
+        let mut run = ready(Class::Mechanical, Some(true), Some(true));
+        assert!(review_reasons(&run).is_empty(), "the control is clean");
+        for (report, want) in [
+            (given(Status::Done, &[], &[]), vec![]),
+            (
+                given(Status::Done, &["Max templates"], &[]),
+                vec!["the agent reports work left: Max templates"],
+            ),
+            (
+                given(Status::Partial, &[], &[]),
+                vec!["the agent reports the task partial"],
+            ),
+            (
+                given(Status::Blocked, &["a", "b"], &["Which API?"]),
+                vec![
+                    "the agent reports the task blocked: a; b",
+                    "the agent asks: Which API?",
+                ],
+            ),
+            (
+                AgentReport::Unreadable("not JSON".into()),
+                vec!["the agent's report is unreadable: not JSON"],
+            ),
+        ] {
+            run.agent_report = Some(report);
+            assert_eq!(review_reasons(&run), want);
+        }
     }
 
     fn ready(class: Class, base: Option<bool>, head: Option<bool>) -> Run {

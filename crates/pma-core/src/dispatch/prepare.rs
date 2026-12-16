@@ -534,6 +534,7 @@ fn queue(
         workspace: pick.workspace,
         start: start.clone(),
         denied: Vec::new(),
+        agent_report: None,
         review_measured: None,
         pane: None,
         room: None,
@@ -754,6 +755,13 @@ fn prompt(run: &Run, details: &str, verify: Option<&str>) -> String {
             "- Run `{v}` to check your change. pma runs it again after you finish.\n"
         ));
     }
+    p.push_str(&format!(
+        "- Before you end, write `{}` as `{{\"status\": \"done\", \"remaining\": [], \
+         \"questions\": []}}`. `status` is `done`, `partial` or `blocked`. `remaining` lists \
+         what the task asked for that you did not do or could not check. `questions` lists \
+         what only the developer can decide. pma keeps the file out of your change.\n",
+        crate::agent_report::PATH
+    ));
     p.push_str(match run.items.is_empty() {
         true => "\nEnd with a short summary of what you changed and what is left undone.\n",
         false => {
@@ -924,6 +932,7 @@ mod tests {
             workspace: Workspace::Worktree,
             start: None,
             denied: Vec::new(),
+            agent_report: None,
             review_measured: None,
             pane: None,
             room: None,
@@ -944,6 +953,10 @@ mod tests {
         );
         assert!(p.contains("Do not commit"));
         assert!(p.contains("Run `make test` to check your change."));
+        assert!(
+            p.contains(r#"write `.pma/report.json` as `{"status": "done", "remaining": [], "questions": []}`"#),
+            "{p}"
+        );
         assert!(!prompt(&run, "", None).contains("pma runs"));
 
         let repo = std::env::temp_dir().join(format!("pma-changelog-{}", std::process::id()));

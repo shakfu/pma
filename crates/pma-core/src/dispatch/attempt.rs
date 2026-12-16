@@ -395,6 +395,7 @@ fn attempt_steps(
         },
         false => None,
     };
+    crate::agent_report::clear(&run.worktree);
     let launch = launch(&s, run, a, link.as_ref())?;
     let failure = host_agent(&s, run, a, launch)?;
     finish(&s, run, a, failure)
@@ -656,15 +657,17 @@ fn finish(
     a: &mut Attempt,
     failure: Option<String>,
 ) -> std::result::Result<(), String> {
-    // A regular file only: a symlink could copy any file pma can read into
-    // the review.
-    let drafted = run.worktree.join(CHANGELOG_DRAFT);
-    if std::fs::symlink_metadata(&drafted).is_ok_and(|m| m.is_file())
+    // A regular file under a real `.pma` only: a link could copy any file pma
+    // can read into the review.
+    let drafted = crate::agent_report::pma_file(&run.worktree, "changelog.md");
+    if let Some(drafted) = drafted
+        && std::fs::symlink_metadata(&drafted).is_ok_and(|m| m.is_file())
         && std::fs::copy(&drafted, s.logs.join("changelog.md")).is_ok()
     {
         let _ = std::fs::remove_file(&drafted);
-        let _ = std::fs::remove_dir(run.worktree.join(".pma"));
     }
+    run.agent_report = crate::agent_report::take(&run.worktree, &s.logs);
+    let _ = std::fs::remove_dir(run.worktree.join(".pma"));
     // Before any git call in the tree: what follows would run under a config
     // or hooks the agent wrote.
     unchanged_git(run).map_err(|e| e.to_string())?;

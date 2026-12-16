@@ -3024,6 +3024,38 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","t
     assert!(env.ok(&["review", "1"]).contains("cargo fmt"));
 }
 
+/// An agent that reports work left or a question keeps its run from pushing
+/// itself, though every check passed. The report stays out of the change.
+#[test]
+fn an_agent_report_of_work_left_keeps_a_run_from_pushing_itself() {
+    const PARTIAL_CLAUDE: &str = r#"#!/bin/sh
+echo hi > hello.txt
+mkdir -p .pma
+printf '{"status":"partial","remaining":["Max templates"],"questions":["Keep the flag?"]}' > .pma/report.json
+echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","total_cost_usd":0.1}'
+"#;
+    let s = Scratch::new("agentreport");
+    let (env, origin, alpha) = dispatch_env(&s, &[("claude", PARTIAL_CLAUDE)]);
+    env.ok(&["config", "workspace", "clone"]);
+    let (out, err, success) = env.run(&["dispatch", "alpha:5", "--push"]);
+    assert!(!success && err.contains("asked to push wait"), "{out}{err}");
+    assert!(
+        out.contains("the agent reports the task partial: Max templates")
+            && out.contains("the agent asks: Keep the flag?"),
+        "{out}"
+    );
+    assert!(git_out(&origin, &["show", "main:hello.txt"]).is_empty());
+    assert_eq!(
+        git_out(&alpha, &["status", "--porcelain", "--untracked-files=all"]),
+        "?? hello.txt\n",
+        "the report is not part of the change"
+    );
+    assert!(
+        env.ok(&["review", "1"])
+            .contains("the agent asks: Keep the flag?")
+    );
+}
+
 /// Reading a run and deciding on it counts as review time, across commands.
 #[test]
 fn review_time_runs_from_reading_to_decision() {

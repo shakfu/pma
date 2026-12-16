@@ -8,6 +8,7 @@ compile_error!("pma supports Linux and macOS only");
 
 pub mod accept;
 pub mod agent;
+pub mod agent_report;
 pub mod api;
 pub mod catalog;
 pub mod ci_loop;

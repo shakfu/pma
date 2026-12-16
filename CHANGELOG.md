@@ -22,11 +22,15 @@ Upgrading from 0.10:
 
 - The database moves from schema 56 to 57 on first open. It adds `projects.behind`, which the next scan fills.
 
+- The database moves from schema 57 to 58 on first open. It adds `runs.agent_report`. Earlier runs have none.
+
 - `--apply` is gone. `prune`, `lint --fix`, `lint --ids`, `sync` and `project import`, `forget` and `clone` act; `-d` previews. Commands that cannot be undone ask first, and with no terminal they refuse: a script passes `-y`. `run`'s `--yes` and `--dry-run` are `-y` and `-d`.
 
 - Inside a project directory, a command that names no project acts on that one. Bare `pma` there shows that project; `-A` shows every project.
 
 ### Added
+
+- **The agent's own report holds a run.** An agent is asked to write `.pma/report.json` with a `status` (`done`, `partial` or `blocked`), the work it left, and its questions for you. A run whose agent reports work left, a question, or a status other than `done` waits in `pma review` with those lines, though every check passed; `--push` and batch approval leave it. A report that does not parse also holds the run. No report changes nothing, so workers that ignore the request run as before. pma reads the file once, keeps a copy with the run's logs, and keeps it out of the change. A schema over a model judging the summary: each rule is deterministic, and the summary still shows the reviewer what the agent wrote. Design: `docs/dev/raven-inspired.md`, proposal 2.
 
 - **Pull requests from clone runs** (gh:11). `pma pr N`, and Pull request in the TUI and web, now publish an approved clone run. pma commits the reviewed change, task ticked, onto the run's base in an index of its own, pushes it as `pma/run-N`, and opens the pull request. The folder's branch, index and other edits are untouched. The change then leaves the working tree, so the folder is clean and free for the next clone run, and the change returns when the merge is pulled. Committing in a separate index, rather than switching the folder to a new branch, leaves uncommitted work where it is. `pma merge --fix` refuses such a pull request; its conflicts are resolved by hand on `pma/run-N`. This replaces hiding the act on clone runs (gh:8).
 

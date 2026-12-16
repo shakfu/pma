@@ -138,17 +138,17 @@ fn report_reasons(run: &Run) -> Vec<String> {
             remaining,
             questions,
         }) => {
-            let left = remaining.join("; ");
+            // One line each: joined, the entries are hard to tell apart.
             let mut out = Vec::new();
-            match (status, remaining.is_empty()) {
-                (Status::Done, true) => {}
-                (Status::Done, false) => out.push(format!("the agent reports work left: {left}")),
-                (s, true) => out.push(format!("the agent reports the task {}", s.name())),
-                (s, false) => out.push(format!("the agent reports the task {}: {left}", s.name())),
+            if *status != Status::Done {
+                out.push(format!("the agent reports the task {}", status.name()));
             }
-            if !questions.is_empty() {
-                out.push(format!("the agent asks: {}", questions.join("; ")));
-            }
+            out.extend(
+                remaining
+                    .iter()
+                    .map(|r| format!("the agent reports work left: {r}")),
+            );
+            out.extend(questions.iter().map(|q| format!("the agent asks: {q}")));
             out
         }
     }
@@ -230,7 +230,9 @@ mod tests {
             (
                 given(Status::Blocked, &["a", "b"], &["Which API?"]),
                 vec![
-                    "the agent reports the task blocked: a; b",
+                    "the agent reports the task blocked",
+                    "the agent reports work left: a",
+                    "the agent reports work left: b",
                     "the agent asks: Which API?",
                 ],
             ),

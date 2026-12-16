@@ -3040,7 +3040,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"did it","t
     let (out, err, success) = env.run(&["dispatch", "alpha:5", "--push"]);
     assert!(!success && err.contains("asked to push wait"), "{out}{err}");
     assert!(
-        out.contains("the agent reports the task partial: Max templates")
+        out.contains("the agent reports the task partial")
+            && out.contains("the agent reports work left: Max templates")
             && out.contains("the agent asks: Keep the flag?"),
         "{out}"
     );

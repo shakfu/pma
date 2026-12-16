@@ -15,7 +15,7 @@ pub const PATH: &str = ".pma/report.json";
 const MAX_BYTES: u64 = 64 * 1024;
 /// Entries kept per list, and characters per entry.
 const MAX_ENTRIES: usize = 20;
-const MAX_CHARS: usize = 300;
+const MAX_CHARS: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -248,7 +248,7 @@ mod tests {
     /// Agent text reaches a terminal: no control characters, one line, bounded.
     #[test]
     fn entries_are_cleaned_and_bounded() {
-        let long = "x".repeat(400);
+        let long = "x".repeat(MAX_CHARS + 100);
         let many: Vec<String> = (0..30).map(|i| format!("\"{i}\"")).collect();
         let text = format!(
             r#"{{"status":"done","remaining":["  a\u001b[31mb\nc ", "", "{long}"],"questions":[{}]}}"#,

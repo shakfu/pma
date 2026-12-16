@@ -10078,3 +10078,246 @@ fn an_irreversible_command_asks_first() {
     let (_, err, ok) = env.run(&["root", "rm", dir, "-y", "-d"]);
     assert!(!ok && err.contains("cannot be used with"), "{err}");
 }
+
+/// `--json` prints a read command's view as the web page receives it, keeps
+/// other output off standard output, and refuses a command that acts.
+#[test]
+fn json_prints_views_and_refuses_acts() {
+    let s = Scratch::new("json");
+    let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    let parse = |args: &[&str]| -> serde_json::Value {
+        let out = env.ok(args);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}\n{out}"))
+    };
+    let picks = |v: &serde_json::Value| -> Vec<serde_json::Value> {
+        v["body"]["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["items"].as_array().unwrap().clone())
+            .map(|i| i["pick"].clone())
+            .collect()
+    };
+
+    let next = parse(&["next", "--json"]);
+    assert!(
+        picks(&next).iter().any(|p| p["target"] == "alpha:5"),
+        "{next}"
+    );
+    let task = parse(&["task", "alpha:5", "--json"]);
+    assert_eq!(
+        task["body"]["detail"]["pick"]["target"], "alpha:5",
+        "{task}"
+    );
+
+    env.ok(&["dispatch", "alpha:5"]);
+    let runs = parse(&["review", "--json"]);
+    assert!(
+        picks(&runs)
+            .iter()
+            .any(|p| p["kind"] == "run" && p["id"] == 1),
+        "{runs}"
+    );
+    let run = parse(&["review", "1", "--json"]);
+    let detail = &run["body"]["detail"];
+    assert_eq!(detail["pick"]["id"], 1);
+    assert!(
+        detail["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "diff" && s["text"].as_str().unwrap().contains("+hi")),
+        "{run}"
+    );
+    assert!(
+        detail["acts"]
+            .as_array()
+            .unwrap()
+            .contains(&"ApproveRun".into()),
+        "{run}"
+    );
+    // Nothing runs, so it returns at once.
+    parse(&["watch", "--json"]);
+    parse(&["job", "--json"]);
+
+    for acts in [
+        &["dispatch", "alpha:7", "--json"][..],
+        &["review", "1", "--approve", "--json"],
+        &["push", "1", "-y", "--json"],
+        &["scan", "--json"],
+    ] {
+        let (out, err, ok) = env.run(acts);
+        assert!(!ok, "{acts:?} ran");
+        assert!(out.is_empty(), "{acts:?}: {out}");
+        assert!(err.contains("--json"), "{acts:?}: {err}");
+    }
+    assert!(
+        env.ok(&["review", "1"]).contains("ready"),
+        "the refused approval changed nothing"
+    );
+}
+
+/// `pma mcp` over its pipes: a model reads, dispatches, waits on the job and
+/// reads the run, and an approval is refused with the command for a person.
+#[test]
+fn mcp_reads_dispatches_and_refuses_to_publish() {
+    use std::io::{BufRead, BufReader, Write};
+    let s = Scratch::new("mcp");
+    let (env, _, _) = dispatch_env(&s, &[("claude", FAKE_CLAUDE)]);
+    let mut child = env
+        .command(&["mcp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    struct Client {
+        stdin: std::process::ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+        n: i64,
+    }
+    impl Client {
+        fn send(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+            self.n += 1;
+            let msg = serde_json::json!({
+                "jsonrpc": "2.0", "id": self.n, "method": method, "params": params,
+            });
+            writeln!(self.stdin, "{msg}").unwrap();
+            self.stdin.flush().unwrap();
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).unwrap();
+            let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], self.n, "{reply}");
+            reply["result"].clone()
+        }
+        /// A tool's result, parsed when it is JSON, and whether it failed.
+        fn tool(&mut self, name: &str, args: serde_json::Value) -> (serde_json::Value, bool) {
+            let r = self.send(
+                "tools/call",
+                serde_json::json!({ "name": name, "arguments": args }),
+            );
+            let text = r["content"][0]["text"].as_str().unwrap().to_string();
+            let v = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+            (v, r["isError"].as_bool().unwrap())
+        }
+    }
+    let mut c = Client {
+        stdin: child.stdin.take().unwrap(),
+        stdout: BufReader::new(child.stdout.take().unwrap()),
+        n: 0,
+    };
+    let init = c.send(
+        "initialize",
+        serde_json::json!({ "protocolVersion": "2025-06-18" }),
+    );
+    assert_eq!(init["serverInfo"]["name"], "pma", "{init}");
+    let tools = c.send("tools/list", serde_json::json!({}));
+    let names: Vec<&str> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["read", "act", "job"]);
+
+    let (next, error) = c.tool("read", serde_json::json!({ "view": "next" }));
+    assert!(!error, "{next}");
+    let pick = next["body"]["panes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["items"].as_array().unwrap())
+        .map(|i| i["pick"].clone())
+        .find(|p| p["target"] == "alpha:5")
+        .unwrap_or_else(|| panic!("no alpha:5 in {next}"));
+
+    let (pushed, error) = c.tool(
+        "act",
+        serde_json::json!({ "act": "DispatchPush", "pick": pick }),
+    );
+    assert!(error, "{pushed}");
+    assert!(pushed.as_str().unwrap().contains("--push"), "{pushed}");
+
+    let (queued, error) = c.tool(
+        "act",
+        serde_json::json!({ "act": "Dispatch", "pick": pick }),
+    );
+    assert!(!error, "{queued}");
+    let said = queued["said"][0].as_str().unwrap();
+    let id: i64 = said
+        .strip_prefix("job ")
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|i| i.parse().ok())
+        .unwrap_or_else(|| panic!("no job id in {said}"));
+    let (job, error) = c.tool("job", serde_json::json!({ "id": id, "wait_seconds": 120 }));
+    assert!(!error, "{job}");
+    assert_eq!(job["state"], "done", "{job}");
+
+    let (run, error) = c.tool("read", serde_json::json!({ "view": "run", "id": 1 }));
+    assert!(!error, "{run}");
+    let detail = &run["body"]["detail"];
+    assert_eq!(detail["badge"]["text"], "ready", "{run}");
+    let (approve, error) = c.tool(
+        "act",
+        serde_json::json!({ "act": "ApproveRun", "pick": detail["pick"] }),
+    );
+    assert!(error, "{approve}");
+    assert!(
+        approve.as_str().unwrap().contains("pma review 1 --approve"),
+        "{approve}"
+    );
+    let (bad, error) = c.tool(
+        "act",
+        serde_json::json!({ "act": "Dispatch", "pick": { "kind": "run" } }),
+    );
+    assert!(error, "{bad}");
+
+    drop(c);
+    assert!(child.wait().unwrap().success());
+    assert!(
+        env.ok(&["review", "1"]).contains("ready"),
+        "still unapproved"
+    );
+}
+
+/// Records its arguments and answers as `claude -p --output-format json` does.
+const ASKED_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$PMA_HOME/../ask-args"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"two tasks wait","total_cost_usd":0.25}'
+"#;
+
+/// `pma ask` gives claude pma's MCP tools and no others, prints the answer,
+/// and reports the cost; it refuses an agent that is not claude.
+#[test]
+fn ask_runs_claude_with_only_pmas_tools() {
+    let s = Scratch::new("ask");
+    let (env, _, _) = dispatch_env(&s, &[("claude", ASKED_CLAUDE)]);
+    let (out, err, ok) = env.run(&["ask", "what", "waits?"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(out, "two tasks wait\n");
+    assert!(err.contains("cost $0.25"), "{err}");
+
+    let args = fs::read_to_string(s.0.join("ask-args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    let after = |flag: &str| {
+        let at = args.iter().position(|a| *a == flag);
+        at.and_then(|i| args.get(i + 1)).copied()
+    };
+    assert!(args.contains(&"--strict-mcp-config"), "{args:?}");
+    assert_eq!(after("--tools"), Some(""), "no built-in tools");
+    assert_eq!(
+        after("--allowedTools"),
+        Some("mcp__pma__read,mcp__pma__act,mcp__pma__job")
+    );
+    assert_eq!(after("-p"), Some("what waits?"));
+    let servers: serde_json::Value = serde_json::from_str(after("--mcp-config").unwrap()).unwrap();
+    assert_eq!(
+        servers["mcpServers"]["pma"]["args"],
+        serde_json::json!(["mcp"])
+    );
+
+    env.ok(&["agent", "set", "codex", "command", "codex"]);
+    env.ok(&["agent", "set", "codex", "args", r#"["exec","{prompt}"]"#]);
+    env.ok(&["config", "agent", "codex"]);
+    let (_, err, ok) = env.run(&["ask", "anything"]);
+    assert!(!ok && err.contains("run claude"), "{err}");
+}

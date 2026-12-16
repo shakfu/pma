@@ -1,6 +1,6 @@
 # pma cheatsheet
 
-Assumes the `claude` worker at its default model. Workflow and reasoning: [guide.md](guide.md). Full reference: [README](../README.md).
+Assumes the `claude` worker at its default model. Workflow and reasoning: [guide.md](guide.md). Every command, option and key: [reference.md](reference.md). Full description: [README](../README.md).
 
 ## The daily loop
 

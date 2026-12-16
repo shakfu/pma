@@ -9,6 +9,7 @@ use pma_core::{
 };
 use pma_tui::{choose, tui};
 
+mod mcp;
 mod run;
 
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use todo::Priority;
 /// The commands, in the order someone reaching for one would look. Generated
 /// against clap's own list, so a command missing from here is a test failure
 /// rather than a command missing from the help.
-const GROUPS: [(&str, &[&str]); 6] = [
+const GROUPS: [(&str, &[&str]); 7] = [
     (
         "The loop",
         &[
@@ -63,6 +64,7 @@ const GROUPS: [(&str, &[&str]); 6] = [
     ),
     ("Agents", &["agent", "preset", "route"]),
     ("Many at once", &["campaign", "workflow", "job"]),
+    ("In words", &["ask", "chat", "mcp"]),
 ];
 
 /// The template that leaves the command list to `grouped_commands`.
@@ -115,6 +117,60 @@ struct Cli {
     /// Every project, ignoring the one the cwd or `$PMA_PROJECT` names.
     #[arg(short = 'A', long, global = true)]
     all_projects: bool,
+    /// Print the view as JSON, for a script or an agent. Read commands only;
+    /// what a command says besides goes to standard error.
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+/// Set once from `--json`, before the command runs.
+static JSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn json_out() -> bool {
+    JSON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether `command` prints a view `--json` can encode. Checked before it
+/// runs, so a command that would act is refused rather than run unencoded.
+fn reads_json(command: &Command) -> bool {
+    match command {
+        Command::Next { .. }
+        | Command::Matrix { .. }
+        | Command::Status { html: None, .. }
+        | Command::Stale { .. }
+        | Command::Task { .. }
+        | Command::Report { .. }
+        | Command::Watch { .. }
+        | Command::Note { action: None }
+        | Command::Workflow {
+            action: None | Some(WorkflowAction::Status { .. }),
+        }
+        | Command::Campaign {
+            action: None | Some(CampaignAction::Show { .. }),
+        }
+        | Command::Project {
+            action: Some(ProjectAction::Show { .. }),
+        }
+        | Command::Job {
+            action: None | Some(JobAction::Log { .. }),
+        } => true,
+        Command::Review {
+            ids,
+            approve,
+            reject,
+            rework,
+            retry,
+            minutes,
+            confirm,
+            ..
+        } => {
+            ids.len() <= 1
+                && !(*approve || *reject || *retry || confirm.yes || confirm.dry_run)
+                && rework.is_none()
+                && minutes.is_none()
+        }
+        _ => false,
+    }
 }
 
 /// Whether to go ahead with what cannot be undone. Design:
@@ -666,6 +722,33 @@ enum Command {
         #[command(subcommand)]
         action: Option<NoteAction>,
     },
+    /// Ask claude to do something in pma, and print its answer.
+    ///
+    /// claude gets pma's MCP tools and no others: it reads views, scans,
+    /// dispatches, verifies and reworks, and is refused anything that
+    /// publishes, discards or reconfigures, which it hands back as a command
+    /// for you. Runs the default agent, which must be claude. The cost goes to
+    /// standard error.
+    Ask {
+        /// The request; the words are joined by spaces.
+        #[arg(required = true)]
+        request: Vec<String>,
+        /// The most it may spend, in dollars.
+        #[arg(long, default_value_t = 1.0)]
+        budget: f64,
+    },
+    /// Talk to claude about pma, with the tools `pma ask` gives it.
+    Chat {
+        /// The first message; the words are joined by spaces.
+        request: Vec<String>,
+    },
+    /// Serve pma's views and actions as MCP tools, on stdio.
+    ///
+    /// Three tools: `read` a view, `act` on a row, and `job` to follow or wait
+    /// on a queued job. Acts that publish, discard or reconfigure are refused
+    /// with the command a person runs. Add it to an agent as a stdio server:
+    /// `claude mcp add pma -- pma mcp`.
+    Mcp,
     /// Every view and action, in the terminal.
     Tui,
     /// The same views and actions, in a local browser.
@@ -1135,6 +1218,15 @@ fn main() -> ExitCode {
         eprintln!("pma: {e}");
         return ExitCode::FAILURE;
     }
+    if cli.json {
+        if !reads_json(&command) {
+            eprintln!(
+                "pma: --json applies to commands that only read; this one acts or prints no view"
+            );
+            return ExitCode::FAILURE;
+        }
+        JSON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     // What reads the task lists sees what the files say now.
     if matches!(
         command,
@@ -1409,6 +1501,11 @@ fn main() -> ExitCode {
         Command::Job { action } => run_job(action),
         Command::Runner => jobs::run(),
         Command::Watch { once } => run_watch(once),
+        Command::Ask { request, budget } => mcp::ask(&request.join(" "), budget),
+        Command::Chat { request } => {
+            mcp::chat(Some(request.join(" ")).filter(|r| !r.is_empty()).as_deref())
+        }
+        Command::Mcp => mcp::serve(),
         Command::Shell { project } => named(project).and_then(|p| api::shell(&p)),
     };
     match result {
@@ -4505,10 +4602,7 @@ fn workflow_command(action: Option<WorkflowAction>) -> Result<()> {
         }
         WorkflowAction::Status { instance } => {
             let store = Store::open_default()?;
-            print!(
-                "{}",
-                render(api::query(&store, Query::Instance { id: instance })?)
-            );
+            print_view(api::query(&store, Query::Instance { id: instance })?);
             Ok(())
         }
         WorkflowAction::Show { revision } => {
@@ -5263,7 +5357,7 @@ fn note(action: Option<NoteAction>) -> Result<()> {
     let store = Store::open_default()?;
     let words = |w: Vec<String>| w.join(" ");
     match action {
-        None => print!("{}", render(api::query(&store, Query::Notes)?)),
+        None => print_view(api::query(&store, Query::Notes)?),
         Some(NoteAction::Add { text }) => {
             say(api::act(&store, Action::AddNote { text: words(text) })?)
         }
@@ -5292,13 +5386,22 @@ fn run_watch(once: bool) -> Result<()> {
             .iter()
             .any(|j| matches!(j.state.as_str(), "queued" | "running"))
             || runs.iter().any(|r| r.state == store::RunState::Running);
-        if tty && !once {
-            // Clear the screen and home the cursor.
-            print!("\x1b[2J\x1b[H");
-        }
-        print!("{}", render(view));
-        if once || !busy {
-            return Ok(());
+        // Under --json it prints once, when nothing is left running: a
+        // caller waits on it rather than polling.
+        if json_out() {
+            if once || !busy {
+                print_view(view);
+                return Ok(());
+            }
+        } else {
+            if tty && !once {
+                // Clear the screen and home the cursor.
+                print!("\x1b[2J\x1b[H");
+            }
+            print!("{}", render(view));
+            if once || !busy {
+                return Ok(());
+            }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
@@ -5307,10 +5410,8 @@ fn run_watch(once: bool) -> Result<()> {
 fn run_job(action: Option<JobAction>) -> Result<()> {
     let store = Store::open_default()?;
     match action {
-        None => print!("{}", render(api::query(&store, Query::Jobs)?)),
-        Some(JobAction::Log { id }) => {
-            print!("{}", render(api::query(&store, Query::JobLog { id })?))
-        }
+        None => print_view(api::query(&store, Query::Jobs)?),
+        Some(JobAction::Log { id }) => print_view(api::query(&store, Query::JobLog { id })?),
         Some(JobAction::Stop { id }) => say(api::act(&store, Action::StopJob { id })?),
         Some(JobAction::Approve { id }) => say(api::act(&store, Action::ApproveJob { id })?),
     }
@@ -5356,7 +5457,11 @@ fn selection(names: &[String], tags: &[String]) -> Selection {
 /// Prints what an action said.
 fn say(out: api::Outcome) {
     for line in out.said {
-        println!("{line}");
+        // Under --json, standard output holds the view alone.
+        match json_out() {
+            true => eprintln!("{line}"),
+            false => println!("{line}"),
+        }
     }
     for line in out.warnings {
         eprintln!("warning: {line}");
@@ -5378,8 +5483,19 @@ fn show_with(store: &Store, q: Query) -> Result<()> {
             run.id
         );
     }
-    print!("{}", render(view));
+    print_view(view);
     Ok(())
+}
+
+/// A view as text, or under `--json` as `pma_core::json` encodes it.
+fn print_view(view: View) {
+    match json_out() {
+        true => println!(
+            "{}",
+            pma_core::json::screen_json(&pma_core::screen::screen(view))
+        ),
+        false => print!("{}", render(view)),
+    }
 }
 
 /// A view as the CLI prints it.
@@ -5763,6 +5879,153 @@ fn render(view: View) -> String {
                 .collect();
             format!("{}: {}\n{}", c.name, c.text, report::table(&rows, ""))
         }
+    }
+}
+
+#[cfg(test)]
+mod reference {
+    //! `docs/reference.md`, generated from clap's commands and the key table,
+    //! so it cannot fall behind either. `make reference` rewrites it.
+
+    use super::*;
+    use pma_core::keys::{self, Tab};
+
+    /// One table cell: no line breaks, `|` escaped.
+    fn cell(s: &str) -> String {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('|', "\\|")
+    }
+
+    fn arg_name(a: &clap::Arg) -> String {
+        let value = || {
+            a.get_value_names()
+                .map(|v| {
+                    v.iter()
+                        .map(|n| format!("<{n}>"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_else(|| format!("<{}>", a.get_id().as_str().to_uppercase()))
+        };
+        if a.is_positional() {
+            return value();
+        }
+        let mut name = [
+            a.get_short().map(|c| format!("-{c}")),
+            a.get_long().map(|l| format!("--{l}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        if a.get_action().takes_values() {
+            name.push(' ');
+            name.push_str(&value());
+        }
+        name
+    }
+
+    fn args_table(out: &mut String, cmd: &clap::Command) {
+        let args: Vec<&clap::Arg> = cmd
+            .get_arguments()
+            .filter(|a| !a.is_hide_set() && !a.is_global_set())
+            .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
+            .collect();
+        if args.is_empty() {
+            return;
+        }
+        out.push_str("\n| Argument | Description |\n|-|-|\n");
+        for a in args {
+            let help = a.get_help().map(|h| h.to_string()).unwrap_or_default();
+            out.push_str(&format!("| `{}` | {} |\n", arg_name(a), cell(&help)));
+        }
+    }
+
+    fn command(out: &mut String, cmd: &clap::Command, path: &str) {
+        let path = format!("{path} {}", cmd.get_name());
+        out.push_str(&format!("\n### `{path}`\n\n"));
+        let about = cmd
+            .get_long_about()
+            .or(cmd.get_about())
+            .map(|a| a.to_string())
+            .unwrap_or_default();
+        let paras: Vec<String> = about.split("\n\n").map(cell).collect();
+        out.push_str(&paras.join("\n\n"));
+        out.push('\n');
+        args_table(out, cmd);
+        for sub in cmd.get_subcommands() {
+            if sub.get_name() != "help" && !sub.is_hide_set() {
+                command(out, sub, &path);
+            }
+        }
+    }
+
+    pub fn reference() -> String {
+        let cli = Cli::command();
+        let mut out = String::from(
+            "# pma reference\n\nEvery command, option and key. Generated from the code by \
+             `make reference`; do not edit by hand. Curated examples: \
+             [cheatsheet.md](cheatsheet.md).\n\n## Global options\n\n\
+             | Argument | Description |\n|-|-|\n",
+        );
+        for a in cli.get_arguments().filter(|a| a.is_global_set()) {
+            let help = a.get_help().map(|h| h.to_string()).unwrap_or_default();
+            out.push_str(&format!("| `{}` | {} |\n", arg_name(a), cell(&help)));
+        }
+        for (heading, names) in GROUPS {
+            out.push_str(&format!("\n## {heading}\n"));
+            for name in names {
+                command(&mut out, cli.find_subcommand(name).expect("grouped"), "pma");
+            }
+        }
+        out.push_str(
+            "\n## Keys\n\nThe same keys in `pma tui` and `pma web`. `:` takes a binding's \
+             label or a `pma` command.\n\n| Key | Tabs | Does |\n|-|-|-|\n",
+        );
+        // Keys that do the same thing on the same tabs share a row.
+        let mut rows: Vec<(Vec<&str>, String, String)> = Vec::new();
+        for b in keys::BINDINGS {
+            let tabs = match b.tabs {
+                [] => "every".to_string(),
+                t if t.len() == Tab::ALL.len() => "every".to_string(),
+                t => t.iter().map(|t| t.title()).collect::<Vec<_>>().join(", "),
+            };
+            let does = match b.command {
+                keys::Command::Tab(_) => format!("the {} tab", b.label),
+                _ => b.label.to_string(),
+            };
+            match rows.iter_mut().find(|r| r.1 == tabs && r.2 == does) {
+                Some(row) if row.0.contains(&keys::shown(b.key)) => {}
+                Some(row) => row.0.push(keys::shown(b.key)),
+                None => rows.push((vec![keys::shown(b.key)], tabs, does)),
+            }
+        }
+        for (keys, tabs, does) in rows {
+            let keys: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
+            out.push_str(&format!(
+                "| {} | {tabs} | {} |\n",
+                keys.join(", "),
+                cell(&does)
+            ));
+        }
+        out
+    }
+
+    /// `docs/reference.md` matches the code. `PMA_BLESS=1` rewrites it.
+    #[test]
+    fn reference_is_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference.md");
+        let want = reference();
+        if std::env::var_os("PMA_BLESS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have == want,
+            "docs/reference.md is stale; run `make reference`"
+        );
     }
 }
 

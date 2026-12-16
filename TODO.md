@@ -42,6 +42,24 @@
 
 ## Medium
 
+- [ ] Confirm the defaults for a model that drives pma #manual Built 2026-12-16 as defaults, for you to confirm or change: the client is an agent session with a shell, running the CLI (`skills/pma/`); it runs as you, not under `agent::restrict`, which would strip the `gh` token `scan` and `pr` need; `skills/pma/permissions.json` allows reads, `scan`, `dispatch` and `run`, and asks before `-y`, `--push`, approve, reject, stage, commit, push, pr, merge, close, sync, `job approve` and every settings change.
+
+- [x] `--json` on the query commands Built 2026-12-16: `pma_core::json`, shared with the web; no `Serialize` derives.
+
+- [ ] Trial the pma skill for a week #manual Link `skills/pma` and merge `permissions.json` (README "Driving pma from an agent"). Record which commands the agent misreads or misuses, and which ask prompts you always accept; that list picks the MCP tools and trims the rules.
+
+- [x] A job-status call for a driving model Built 2026-12-16: `pma job log <id> --json`, and `pma watch --json`, which returns once nothing runs.
+
+- [x] Keep injected text away from the write gates Built 2026-12-16: `pma mcp` checks an allowlist of five acts on the act itself (`docs/dev/mcp.md`), and `pma ask` and `pma chat` give claude no other tools. A Bash-driven session still relies on `skills/pma/permissions.json`, which matches command text only.
+
+- [x] Choose the driving session's environment As you, for an agent session you start (2026-12-16 defaults, above). Revisit for `pma ask`, which pma would start.
+
+- [ ] Store the cost of `pma ask` `pma ask` prints `total_cost_usd` and caps it with `--budget`; nothing stores it, so `pma report` does not count it. `pma chat` and a session you start yourself report no cost to pma.
+
+- [x] `pma ask "<request>"` and `pma chat` Built 2026-12-16: claude with `pma mcp` as its only tools; `:ask` in the TUI and web queues `pma ask`. Claude only. Voice input stays open.
+
+- [x] `pma mcp`: a stdio MCP server Built 2026-12-16: `read`, `act` and `job`; design `docs/dev/mcp.md`. Open there: MCP elicitation for gated acts.
+
 - [ ] One entry point for git in pma-core Five review findings (H2, H3, H8, M1, M2) were call sites that skipped the opt-in guard in `crates/pma-core/src/dispatch/git.rs`. A `SafeGit` type carrying the run's snapshot, with a test that fails on a raw `Command::new("git")` outside it, makes the guard the only path. (review 2026-12-13)
 
 - [ ] Check in a browser that a tagged `z` run shows its plan #manual In `pma web`, scope to a tag, open no project, press `z`, choose a run with push: a dialog with the `-d` plan must come before anything is queued. Covered by a TUI test only. (review 2026-12-13 H6)

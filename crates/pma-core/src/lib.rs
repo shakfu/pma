@@ -25,6 +25,7 @@ pub mod herdr;
 pub mod herdr_app;
 pub mod history;
 pub mod jobs;
+pub mod json;
 pub mod keys;
 pub mod minos;
 pub mod next;

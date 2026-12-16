@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `--json` on the read commands: `next`, `matrix`, `status`, `stale`, `task`, `review`, `project show`, `report`, `job`, `watch`, `workflow`, `campaign` and `note`. Each prints the view as the web page receives it, so an agent or a script reads fields rather than a table. A command that acts refuses `--json`, before it runs. `pma watch --json` prints once, when nothing is left running. The encoding moved from `pma-web` to `pma_core::json`, so the CLI and the web cannot differ.
+
+- `pma mcp`: pma's views and actions as three MCP tools on stdio, `read`, `act` and `job`. `act` allows dispatch, rework, scan and verify, and refuses the rest with the command a person runs. The server checks the act itself; permission rules only match command text, which `env pma push` evades.
+
+- `pma ask "<request>"` and `pma chat`: claude with pma's MCP tools and no others. `ask` prints the answer and its cost, under `--budget` (default $1.00). They run the default agent, which must be claude; another agent is refused rather than given pma's tools without their gates. `:ask` in the TUI and web queues `pma ask` as a job.
+
+- `docs/reference.md`: every command, option and key, generated from clap and the key table. A test fails when it no longer matches the code; `make reference` rewrites it.
+
+- `skills/pma/`: a skill for an agent session that drives pma, and permission rules that ask you before anything that publishes, discards or reconfigures. README "Driving pma from an agent".
+
 - On the projects tab, `/name` `Enter` opens the best match's project view, in the TUI and the web. The filter is cleared, so the tab shows every project on return. Other tabs keep the filter on `Enter`.
 
 ### Fixed

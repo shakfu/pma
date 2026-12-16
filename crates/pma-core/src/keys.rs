@@ -1102,6 +1102,11 @@ pub const CLI_TABLE: &[(&str, &str, Scope)] = &[
         Scope::None,
     ),
     (
+        "ask",
+        "Ask claude to do something in pma, and print its answer",
+        Scope::None,
+    ),
+    (
         "root",
         "Directories whose git repos are projects",
         Scope::None,
@@ -1235,7 +1240,7 @@ pub const CLI_PLANS: &[&str] = &[
 ];
 
 /// Commands that hold a terminal of their own, which a job has none of.
-pub const CLI_TERMINAL: &[&str] = &["tui", "web", "watch"];
+pub const CLI_TERMINAL: &[&str] = &["tui", "web", "watch", "chat", "mcp"];
 
 /// `pma project`'s subcommands: `:project tier 2 x` runs the CLI, where
 /// `:project x` opens a project.

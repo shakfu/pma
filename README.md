@@ -205,6 +205,8 @@ Two open items with the same text, or two items with the same `gh:N` or id, are 
 
 ## Commands
 
+Every command, option and key, generated from the code: [docs/reference.md](docs/reference.md).
+
 Projects and tasks:
 
 ```sh
@@ -360,6 +362,28 @@ pma sync myproject              # carry it out, after a confirm
 ```
 
 Each `## Critical` item gets an issue labelled `pma:critical`, and `gh:N` is written into its line. An item whose issue is closed is ticked. Edits to `TODO.md` are left uncommitted, for you to read first.
+
+## Driving pma from an agent
+
+An agent session with a shell, such as `claude`, can run pma for you: "dispatch the top two High items on minima and show me the diffs". Read commands take `--json` and print the view as the web page receives it; a command that acts refuses `--json`. `pma watch --json` waits until no job or agent runs.
+
+`skills/pma/` holds a skill that tells the agent which commands to run and how to read the JSON. `skills/pma/permissions.json` allows reads, `scan` and `dispatch`, and asks you before anything that publishes, discards or reconfigures. Link the skill, then merge the rules into `~/.claude/settings.json` by hand:
+
+```sh
+ln -s "$PWD/skills/pma" ~/.claude/skills/pma
+```
+
+The rules match command text, so they stop a mistake, not a determined agent. The agent reads TODO.md items, run summaries and diffs that others wrote; keep the ask rules, so injected text cannot publish without you.
+
+`pma mcp` serves the same views as MCP tools on stdio: `read` a view, `act` on a row, and `job` to wait on a queued job. It allows dispatch, rework, scan and verify. Every other act is refused with the command for you to run, so the gate holds whatever the client's settings. Add it with `claude mcp add pma -- pma mcp`.
+
+```sh
+pma ask "dispatch the two oldest High items on minima"   # claude with pma's tools only; prints the answer, cost to stderr
+pma ask --budget 0.50 "which runs wait on me?"
+pma chat                                                  # the same tools, in a conversation
+```
+
+`pma ask` and `pma chat` run the default agent, which must be `claude`, with built-in tools off and other MCP servers ignored. `:ask ...` in the TUI and web queues `pma ask` as a job. `pma chat` reports no cost to pma.
 
 ## Where things live
 

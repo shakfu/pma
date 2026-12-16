@@ -54,6 +54,9 @@ check: ## format check, clippy with warnings as errors, and test
 	@$(MAKE) --no-print-directory test
 
 .PHONY: fmt
+reference: ## regenerate docs/reference.md from the commands and keys
+	PMA_BLESS=1 cargo test -p pma --bin pma reference_is_current
+
 fmt: ## format the code
 	@cargo fmt
 

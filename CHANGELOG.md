@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- On the projects tab, `/name` `Enter` opens the best match's project view, in the TUI and the web. The filter is cleared, so the tab shows every project on return. Other tabs keep the filter on `Enter`.
+
+### Fixed
+
+- `/` now moves the cursor to the best match, in the TUI and the web. The cursor used to keep its row index. When the filter kept several rows, it landed on whichever row now held that index: `/gwiki` left gwiki unselected.
+
 ## [0.11.0]
 
 Upgrading from 0.10:

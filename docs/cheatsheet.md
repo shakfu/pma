@@ -175,7 +175,7 @@ pma workflow status 3               # an instance's steps, runs, cost, findings;
 
 A queued job that has not started, or a run whose agent waits for you, says why when opened. `Enter` there takes the one step that frees it: open what it waits for, push a run already approved, raise `max_parallel`, start a missing job runner (`R` on activity), or open the agent's pane. On a job, `s` cancels it instead. `pma job` and `pma job log <id>` print the same reason and step.
 
-All typing happens on the bottom line, as in vim: `:` a command, `/` the list filter, `>` the text an act asks for.
+All typing happens on the bottom line, as in vim: `:` a command, `/` the list filter, `>` the text an act asks for. On projects, `/name` `Enter` opens the best match's project.
 
 `:` lists the commands that apply here, under the selected row, the view, anywhere, and `pma` commands, each with its key. Typing narrows the list; `Up`/`Down` choose, `Enter` runs, `Tab` puts the name in the line for an argument. An argument takes the place of the prompt: `:add-note buy milk`, `:project audio`, `:scope rust`, `:filter ci`. `:hist` Enter runs `history`; `:q` quits.
 

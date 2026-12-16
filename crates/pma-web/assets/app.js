@@ -206,6 +206,12 @@ function pageRows() {
   return Math.max(1, Math.floor($("content").clientHeight / row) - 1);
 }
 
+// Each cursor to its first row, the best match once filtered. A refresh
+// keeps the cursor; a new filter does not.
+function toBest(t) {
+  S.sel[t] = (S.sel[t] || []).map(() => 0);
+}
+
 function selected() {
   const p = S.pane[S.tab] || 0;
   const pane = panes()[p];
@@ -1103,7 +1109,7 @@ async function run(b, via = "key", arg = "") {
     case "Last": return move(len - 1);
     case "Filter":
       note({ ev: "find", name: find("/") });
-      if (arg) { S.tfilter[t] = arg; break; }
+      if (arg) { S.tfilter[t] = arg; toBest(t); break; }
       return openLine("/");
     case "Jump": {
       note({ ev: "find", name: find("O") });
@@ -1393,7 +1399,11 @@ function filterKey(e) {
     closeLine();
   } else if (e.key === "Enter") {
     e.preventDefault();
+    // On Projects, `/name` Enter opens the best match; the filter goes.
+    const named = S.tab === "projects" && S.tfilter[S.tab] && selected()?.item.pick.project;
+    if (named) delete S.tfilter[S.tab];
     closeLine();
+    if (named) openProject(named, "/");
   } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     run(lookup(e.key));
@@ -1540,6 +1550,7 @@ async function start() {
     fitLine();
     if (C.lead === "/") {
       S.tfilter[S.tab] = e.target.value;
+      toBest(S.tab);
       return draw();
     }
     if (C.lead !== ":") return;

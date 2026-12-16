@@ -383,6 +383,14 @@ impl App {
         self.refilter(t);
     }
 
+    /// Moves each of tab `t`'s cursors to its first row, the best match
+    /// once filtered. A refresh keeps the cursor; a new filter does not.
+    fn to_best(&mut self, t: usize) {
+        for state in &mut self.selected[t] {
+            state.select(Some(0));
+        }
+    }
+
     /// Shows tab `t`'s screen through its filter: each table keeps the rows
     /// the filter matches, best first. The selection stays within what is
     /// shown, and a mark on a row no longer shown is dropped.
@@ -770,6 +778,16 @@ impl App {
                             self.filter[t] = None;
                         }
                         self.mode = Mode::Normal;
+                        // On Projects, `/name` Enter opens the best match; the
+                        // filter goes, so the tab is whole on the way back.
+                        if self.tab == Tab::Projects
+                            && self.filter[t].is_some()
+                            && let Some(name) = self.pick().0.project().map(str::to_string)
+                        {
+                            self.filter[t] = None;
+                            self.refilter(t);
+                            return Some(self.open_project(name, "/"));
+                        }
                     }
                     "ArrowDown" | "ArrowUp" => {
                         let len = self.panes().get(self.pane[t]).map_or(0, |p| p.items.len());
@@ -785,6 +803,7 @@ impl App {
                     }
                     k => {
                         if edit(self.filter[t].get_or_insert_default(), &mut self.caret, k) {
+                            self.to_best(t);
                             self.refilter(t);
                         }
                     }
@@ -1013,6 +1032,7 @@ impl App {
                 self.status = None;
                 if !arg.is_empty() {
                     self.filter[t] = Some(arg.to_string());
+                    self.to_best(t);
                     self.refilter(t);
                     return None;
                 }
@@ -4539,6 +4559,71 @@ mod tests {
         app.key("Enter");
         app.loaded(Ok(tasks_view(12)));
         assert_eq!(app.panes()[0].items.len(), 1);
+    }
+
+    /// Typing a filter moves the cursor to the best match; a refresh keeps it.
+    #[test]
+    fn a_filter_selects_the_best_match() {
+        let mut app = App::new();
+        app.loaded(Ok(tasks_view(12)));
+        let t = index(app.tab);
+        for _ in 0..5 {
+            app.key("j");
+        }
+        assert_eq!(app.selected[t][0].selected(), Some(5));
+        app.key("/");
+        for c in ["t", "1"] {
+            app.key(c);
+        }
+        assert!(app.panes()[0].items.len() > 1);
+        assert_eq!(app.selected[t][0].selected(), Some(0));
+        app.key("Enter");
+        app.key("j");
+        app.loaded(Ok(tasks_view(12)));
+        assert_eq!(app.selected[t][0].selected(), Some(1), "a refresh keeps it");
+    }
+
+    /// On Projects, `/name` Enter opens the best match's project view and
+    /// drops the filter; elsewhere Enter only keeps the filter.
+    #[test]
+    fn a_filter_on_projects_opens_the_best_match() {
+        let row = |name: &str| Item {
+            cells: vec![screen::Cell {
+                text: name.into(),
+                tone: screen::Tone::Plain,
+                link: None,
+            }],
+            pick: Pick::Manual {
+                project: name.into(),
+            },
+        };
+        let mut app = App::new();
+        app.tab = Tab::Projects;
+        let t = index(Tab::Projects);
+        app.full[t] = Some(Ok(Screen {
+            tab: Some(Tab::Projects),
+            header: None,
+            summary: Vec::new(),
+            body: Body::Panes(vec![Pane {
+                items: vec![row("argwikix"), row("beta"), row("gwiki")],
+                ..pane_of(0)
+            }]),
+        }));
+        app.refilter(t);
+        app.key("/");
+        for c in ["g", "w", "i", "k", "i"] {
+            app.key(c);
+        }
+        assert_eq!(app.panes()[0].items.len(), 2, "argwikix matches too");
+        assert_eq!(
+            app.key("Enter"),
+            Some(Request::Load(Query::Project {
+                name: "gwiki".into()
+            }))
+        );
+        assert_eq!(app.tab, Tab::Project);
+        assert_eq!(app.filter[t], None);
+        assert_eq!(app.usage.last().unwrap().name.as_deref(), Some("/"));
     }
 
     /// A page is what the last draw had room for.

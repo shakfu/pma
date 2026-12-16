@@ -31,7 +31,7 @@ One line per event. Nothing typed and no project name is recorded.
 | `ev` | When | Fields |
 |-|-|-|
 | `tab` | a tab is chosen by key or click; not a refresh | `tab`, `via` (`key`, `click`, `back`) |
-| `project` | the project view opens | `via` (`o`, `O`, `enter`, `sidebar`) |
+| `project` | the project view opens | `via` (`o`, `O`, `/`, `enter`, `sidebar`) |
 | `pane` | focus moves to a pane (`Tab`, `h`, `l`, click) | `tab`, `pane` |
 | `open` | a detail opens | `kind` (`run`, `job`, `task`, `scan`, `route`, `campaign`) |
 | `act` | an act is sent, after its confirm | `tab`, `pane`, `act` (`Act` name), `ok` |
